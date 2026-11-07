@@ -327,10 +327,12 @@ def xoa_tin_nhan_sau_delay(chat_id, msg_ids, delay=10):
     threading.Thread(target=task, daemon=True).start()
 
 user_msg_queue = {}
+antigravity_sessions = set()
+antigravity_msg_history = {}
 queue_lock     = threading.Lock()
 
 def xoa_tin_nhan_nguoi_dung_cung_luc(chat_id):
-    if str(chat_id) in ai_chat_sessions:
+    if str(chat_id) in ai_chat_sessions or str(chat_id) in antigravity_sessions:
         with queue_lock:
             if chat_id in user_msg_queue:
                 user_msg_queue[chat_id].clear()
@@ -345,7 +347,7 @@ def xoa_tin_nhan_nguoi_dung_cung_luc(chat_id):
         xoa_tin_nhan(chat_id, mid)
 
 def add_user_msg_to_queue(chat_id, message_id):
-    if str(chat_id) in ai_chat_sessions:
+    if str(chat_id) in ai_chat_sessions or str(chat_id) in antigravity_sessions:
         return
     with queue_lock:
         if chat_id not in user_msg_queue:
@@ -1818,6 +1820,23 @@ def xu_ly_telegram_update(data):
             threading.Thread(target=xu_ly_don_lich, daemon=True).start()
             return
 
+        
+        if cmd.startswith("/duan") or "@botantigravity" in text:
+            antigravity_sessions.add(str(chat_id))
+            if str(chat_id) not in antigravity_msg_history:
+                antigravity_msg_history[str(chat_id)] = []
+            if message_id:
+                antigravity_msg_history[str(chat_id)].append(message_id)
+
+        if cmd.startswith("/ketthuc"):
+            if str(chat_id) in antigravity_sessions:
+                antigravity_sessions.remove(str(chat_id))
+                old_mids = antigravity_msg_history.pop(str(chat_id), [])
+                if message_id:
+                    old_mids.append(message_id)
+                for mid in old_mids:
+                    xoa_tin_nhan(chat_id, mid)
+
         if cmd.startswith("/startgemini") or cmd.startswith("/geminichat") or cmd == "menu_startgemini":
             cau_hoi = (text.replace("/startgemini", "").replace("/geminichat", "")
                            .replace(f"@{AUTHORIZED_USERNAME}", "").strip() if text else "")
@@ -1835,7 +1854,7 @@ def xu_ly_telegram_update(data):
             return
 
         if cmd.startswith("/endgemini") or cmd == "menu_endgemini":
-            if str(chat_id) in ai_chat_sessions:
+            if str(chat_id) in ai_chat_sessions or str(chat_id) in antigravity_sessions:
                 ai_chat_sessions.remove(str(chat_id))
                 gui_tin_nhan_telegram(
                     chat_id,
@@ -3151,11 +3170,36 @@ def api_calendar_cleanup_expired():
 def home():
     return "Hệ thống AnX v7.1 (Token mới 09/2026 – Gemini 3.8 Flash – /tinhcn + /websitecn) đang hoạt động!"
 
+def ensure_clean_bot_description():
+    """Tự động dọn sạch mô tả spam rác tiếng Nga và khôi phục thông tin chính thức của Bot."""
+    if not TELEGRAM_BOT_TOKEN or "mock" in TELEGRAM_BOT_TOKEN:
+        return
+    try:
+        official_desc = (
+            "Hệ thống AnX — Quản lý tiền phòng, tính hóa đơn điện nước tự động, "
+            "cập nhật tin tức và dự báo thời tiết thời gian thực."
+        )
+        official_short_desc = "Bot Quản lý AnX — Tiền phòng, điện nước và tin tức"
+        requests.post(
+            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/setMyDescription",
+            json={"description": official_desc},
+            timeout=10
+        )
+        requests.post(
+            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/setMyShortDescription",
+            json={"short_description": official_short_desc},
+            timeout=10
+        )
+        print("[Telegram Profile] ✓ Đã dọn sạch mô tả bot và khôi phục thông tin chính thức.")
+    except Exception as e:
+        print(f"[Telegram Profile] ⚠️ Không thể cập nhật mô tả bot: {e}")
+
 def run_telegram_polling():
     """Long Polling – dùng khi không có webhook."""
     if not TELEGRAM_BOT_TOKEN or TELEGRAM_BOT_TOKEN == "mock_telegram_token_123456789:ABCDEF":
         print("[Telegram Polling] Bỏ qua vì chưa có TELEGRAM_BOT_TOKEN.")
         return
+    ensure_clean_bot_description()
     time.sleep(2)
     try:
         requests.post(
