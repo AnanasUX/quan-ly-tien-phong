@@ -47,7 +47,7 @@ def dien_anh_cho_danh_sach(ds_bai):
 
 
 from bs4 import BeautifulSoup
-from flask import Flask, request, jsonify, make_response
+from flask import Flask, request, jsonify
 from apscheduler.schedulers.background import BackgroundScheduler
 
 # --- Thư viện Google API ---
@@ -101,7 +101,7 @@ DOC_LOGIC_ID         = os.environ.get("DOC_LOGIC_ID", "1a9_qNqFEpbmuIoKuEvT3cExH
 DOC_NEWS_ID          = os.environ.get("DOC_NEWS_ID", "NHẬP_ID_FILE_DOCS_TIN_TỨC_VÀO_ĐÂY")
 
 if not TELEGRAM_BOT_TOKEN:
-    print("⚠️ CẢNH BÁO: TELEGRAM_BOT_TOKEN chưa được cấu hình. REST API và VieNeu-TTS vẫn sẵn sàng phục vụ.")
+    raise RuntimeError("❌ TELEGRAM_BOT_TOKEN chưa được cấu hình trong biến môi trường!")
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "AQ.Ab8RN6IBgzuK4JMCYVYWqDeRpTsOgfqxIWnUxw82IBe49xb-sA")
 
@@ -136,7 +136,6 @@ admin_location = {"lat": 20.9716, "lon": 105.7725, "name": "Hà Nội, VN"}
 TRANG_THAI_THOI_TIET = "BINH_THUONG"
 
 DANH_SACH_TRANG = {
-    "0":  {"ten": "📰 Tiền Phong",   "muc": ["https://tienphong.vn/rss/home.rss",            "https://tienphong.vn/rss/xa-hoi-2.rss",   "https://tienphong.vn/rss/kinh-te-3.rss",  "https://tienphong.vn/rss/dia-oc-166.rss"]},
     "1":  {"ten": "📰 Dân Trí",     "muc": ["https://dantri.com.vn/rss/home.rss",            "https://dantri.com.vn/rss/xa-hoi.rss",    "https://dantri.com.vn/rss/the-gioi.rss"]},
     "2":  {"ten": "🇻🇳 VnExpress",  "muc": ["https://vnexpress.net/rss/tin-moi-nhat.rss",     "https://vnexpress.net/rss/kinh-doanh.rss", "https://vnexpress.net/rss/thoi-su.rss"]},
     "3":  {"ten": "🌸 Kênh 14",     "muc": ["https://kenh14.vn/home.rss",                    "https://kenh14.vn/star.rss",               "https://kenh14.vn/xa-hoi.rss"]},
@@ -155,7 +154,6 @@ DANH_SACH_TRANG = {
 def load_data():
     global active_auto_news_chats, tracking_data, active_tracking_chats, pinned_weather_msgs
     global admin_location, last_weather_alerts, sent_articles_set, last_report_msgs, ai_chat_sessions
-    global user_last_news_sent
     with json_lock:
         if os.path.exists(FILE_DATA):
             try:
@@ -165,7 +163,6 @@ def load_data():
                     tracking_data          = data.get("tracking_data", {})
                     active_tracking_chats  = set(data.get("active_tracking_chats", []))
                     pinned_weather_msgs    = data.get("pinned_weather_msgs", {})
-                    user_last_news_sent    = data.get("user_last_news_sent", {})
                     last_weather_alerts    = data.get("last_weather_alerts", {})
                     raw_sent_set           = data.get("sent_articles_set", {})
                     sent_articles_set      = {k: set(v) for k, v in raw_sent_set.items()}
@@ -175,59 +172,15 @@ def load_data():
                     ai_chat_sessions  = set(data.get("ai_chat_sessions", []))
             except Exception:
                 pass
-        env_chats = (os.environ.get("TELEGRAM_AUTO_NEWS_CHATS") or
-                     os.environ.get("TELEGRAM_CHAT_ID") or
-                     os.environ.get("ADMIN_CHAT_ID") or
-                     os.environ.get("CHAT_ID"))
-        if env_chats:
-            for cid in str(env_chats).split(","):
-                c_clean = cid.strip()
-                if c_clean:
-                    active_auto_news_chats.add(c_clean)
-
-def tu_dong_khoi_phuc_chat_id():
-    """
-    Tự động phục hồi danh sách chat_id nhận tin thời tiết và tin tức định kỳ.
-    Ưu tiên:
-      1. Biến môi trường: TELEGRAM_AUTO_NEWS_CHATS, TELEGRAM_CHAT_ID, ADMIN_CHAT_ID, CHAT_ID.
-      2. Nếu rỗng (môi trường ephemeral như GitHub Actions), tự quét getUpdates Telegram API
-         để tìm chat_id của Quản trị viên (AUTHORIZED_USERNAME).
-    """
-    global active_auto_news_chats
-    env_chats = (os.environ.get("TELEGRAM_AUTO_NEWS_CHATS") or
-                 os.environ.get("TELEGRAM_CHAT_ID") or
-                 os.environ.get("ADMIN_CHAT_ID") or
-                 os.environ.get("CHAT_ID"))
-    if env_chats:
-        for cid in str(env_chats).split(","):
-            c_clean = cid.strip()
-            if c_clean and c_clean.lstrip("-").isdigit():
-                active_auto_news_chats.add(c_clean)
-
-    valid_chats = {c for c in active_auto_news_chats if str(c) not in ["12345678", "mock_chat_id"]}
-    if not valid_chats and TELEGRAM_BOT_TOKEN and "mock" not in TELEGRAM_BOT_TOKEN:
-        try:
-            res = requests.get(
-                f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getUpdates",
-                params={"limit": 50}, timeout=10
-            )
-            if res.status_code == 200:
-                data = res.json()
-                if data.get("ok"):
-                    for u in data.get("result", []):
-                        msg = u.get("message") or u.get("channel_post") or u.get("callback_query", {}).get("message")
-                        if msg and "chat" in msg:
-                            c_id = str(msg["chat"]["id"])
-                            from_user = (u.get("message", {}).get("from", {}).get("username") or "").lower()
-                            if from_user == AUTHORIZED_USERNAME.lower() or not valid_chats:
-                                active_auto_news_chats.add(c_id)
-                                valid_chats.add(c_id)
-                                print(f"[Auto-Discovery] Đã tự động nhận diện chat_id: {c_id}")
-        except Exception as e:
-            print(f"[Auto-Discovery Error] Lỗi kiểm tra getUpdates: {e}")
-
-    save_data()
-    return active_auto_news_chats
+        env_chat_ids = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+        if env_chat_ids:
+            for cid in env_chat_ids.split(","):
+                cid = cid.strip()
+                if cid:
+                    try:
+                        active_auto_news_chats.add(int(cid))
+                    except ValueError:
+                        active_auto_news_chats.add(cid)
 
 def save_data():
     with json_lock:
@@ -239,7 +192,6 @@ def save_data():
                     "tracking_data":          tracking_data,
                     "active_tracking_chats":  list(active_tracking_chats),
                     "pinned_weather_msgs":     pinned_weather_msgs,
-                    "user_last_news_sent":       user_last_news_sent,
                     "last_weather_alerts":     last_weather_alerts,
                     "sent_articles_set":       serializable_sent_set,
                     "admin_location":          admin_location,
@@ -327,12 +279,10 @@ def xoa_tin_nhan_sau_delay(chat_id, msg_ids, delay=10):
     threading.Thread(target=task, daemon=True).start()
 
 user_msg_queue = {}
-antigravity_sessions = set()
-antigravity_msg_history = {}
 queue_lock     = threading.Lock()
 
 def xoa_tin_nhan_nguoi_dung_cung_luc(chat_id):
-    if str(chat_id) in ai_chat_sessions or str(chat_id) in antigravity_sessions:
+    if str(chat_id) in ai_chat_sessions:
         with queue_lock:
             if chat_id in user_msg_queue:
                 user_msg_queue[chat_id].clear()
@@ -347,7 +297,7 @@ def xoa_tin_nhan_nguoi_dung_cung_luc(chat_id):
         xoa_tin_nhan(chat_id, mid)
 
 def add_user_msg_to_queue(chat_id, message_id):
-    if str(chat_id) in ai_chat_sessions or str(chat_id) in antigravity_sessions:
+    if str(chat_id) in ai_chat_sessions:
         return
     with queue_lock:
         if chat_id not in user_msg_queue:
@@ -392,10 +342,6 @@ def gui_tin_nhan_telegram(chat_id, noi_dung, reply_markup=None, parse_mode="HTML
         except:
             pass
     
-    # Chỉ tự động xóa tin nhắn cảnh báo lỗi hệ thống / phân quyền tạm thời (theo đặc tả Section 8.3), KHÔNG xóa bài viết tin tức hay bản tin thời tiết!
-    if isinstance(noi_dung, str) and any(err in noi_dung.lower() for err in ["không thể lấy dữ liệu", "không có quyền", "lỗi cú pháp", "lỗi hệ thống", "vui lòng thử lại"]):
-        xoa_tin_nhan_sau_delay(chat_id, msg_ids, 30)
-    
     if chat_id in user_sessions:
         step = user_sessions[chat_id].get("step")
         if step or user_sessions[chat_id].get("pending_sonuocngay"):
@@ -405,31 +351,19 @@ def gui_tin_nhan_telegram(chat_id, noi_dung, reply_markup=None, parse_mode="HTML
 
 def gui_anh_telegram(chat_id, photo_url, caption):
     url_send_photo = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendPhoto"
-    success = False
     try:
         res = requests.post(url_send_photo,
                             json={"chat_id": chat_id, "photo": photo_url,
                                   "caption": caption, "parse_mode": "HTML"}, timeout=10)
-        if res.status_code == 200:
-            success = True
-        else:
+        if res.status_code != 200:
             headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
             res_img = requests.get(photo_url, headers=headers, timeout=10)
             if res_img.status_code == 200:
                 files = {"photo": ("image.jpg", res_img.content)}
                 data  = {"chat_id": chat_id, "caption": caption, "parse_mode": "HTML"}
-                res2 = requests.post(url_send_photo, data=data, files=files, timeout=15)
-                if res2.status_code == 200:
-                    success = True
+                requests.post(url_send_photo, data=data, files=files, timeout=15)
     except Exception:
         pass
-
-    # Nếu gửi ảnh thất bại (do link ảnh chết/chặn CDN/timeout) -> Fallback gửi tin nhắn dạng text đảm bảo người dùng luôn nhận đủ bài viết
-    if not success:
-        try:
-            gui_tin_nhan_telegram(chat_id, caption, parse_mode="HTML")
-        except Exception:
-            pass
 
 # =====================================================================
 # [PHẦN 4] MODULE GEMINI CHAT (models 09/2026)
@@ -597,68 +531,8 @@ def xu_ly_gemini_chat(chat_id, cau_hoi):
         gui_tin_nhan_telegram(chat_id, f"⚠️ <b>Lỗi hệ thống:</b> {escape_html(str(e))}", parse_mode="HTML")
 
 # =====================================================================
-# [PHẦN 4.5] GOOGLE CALENDAR (LỊCH CHỐT NƯỚC & TỰ ĐỘNG DỌN DẸP LỊCH QUÁ HẠN)
+# [PHẦN 4.5] GOOGLE CALENDAR (LỊCH CHỐT NƯỚC)
 # =====================================================================
-def xoa_lich_dien_nuoc_qua_han(service=None):
-    """
-    Tự động quét và xóa các sự kiện lịch gán số điện nước trong quá khứ trên Google Calendar (mrkun28@gmail.com).
-    Chỉ xóa các sự kiện do Bot/Service Account tạo hoặc có tiêu đề/mô tả thuộc hệ thống chốt số điện nước AnX,
-    tuyệt đối không đụng đến các lịch hẹn, cuộc họp cá nhân khác của người dùng.
-    """
-    if not GOOGLE_API_AVAILABLE or not os.path.exists('credentials.json'):
-        return 0, []
-    try:
-        if service is None:
-            creds = Credentials.from_service_account_file('credentials.json', scopes=GOOGLE_SCOPES)
-            service = build('calendar', 'v3', credentials=creds)
-            
-        now_dt = datetime.datetime.now(datetime.timezone.utc)
-        now_iso = now_dt.isoformat()
-        
-        # Lấy tối đa 250 sự kiện kết thúc trước thời điểm hiện tại
-        res = service.events().list(
-            calendarId=CALENDAR_ID,
-            timeMax=now_iso,
-            singleEvents=True,
-            maxResults=250
-        ).execute()
-        
-        items = res.get('items', [])
-        deleted_items = []
-        
-        for it in items:
-            creator_email = str(it.get('creator', {}).get('email', '')).lower()
-            organizer_email = str(it.get('organizer', {}).get('email', '')).lower()
-            summary = str(it.get('summary', '')).lower()
-            desc = str(it.get('description', '')).lower()
-            
-            # Tiêu chí an toàn 100%: Phải là sự kiện liên quan đến gán/nhắc nhở chốt số điện nước
-            is_bot_account = ("bot-calendar" in creator_email or 
-                              "gserviceaccount.com" in creator_email or 
-                              "gserviceaccount.com" in organizer_email)
-            is_meter_keyword = any(kw in summary for kw in [
-                "lịch chốt số nước", "lịch chốt số điện", "ngày khoá nước (chốt số)",
-                "ngày khóa nước (chốt số)", "chốt số nước", "chốt số điện",
-                "chốt nước", "chốt điện", "lịch chốt nước", "lịch chốt điện"
-            ])
-            is_system_meter_desc = any(kw in desc for kw in [
-                "hệ thống anx nhắc nhở chốt", "tiêu thụ thực tế", "khối/ngày", "kwh/ngày", "chốt số nước thực tế"
-            ])
-            
-            # Chỉ xóa nếu thỏa mãn đúng sự kiện điện nước hệ thống AnX đã quá hạn
-            if (is_meter_keyword or is_system_meter_desc) and (is_bot_account or is_system_meter_desc or "lịch chốt số" in summary or "khoá nước" in summary or "khóa nước" in summary):
-                try:
-                    service.events().delete(calendarId=CALENDAR_ID, eventId=it['id']).execute()
-                    deleted_items.append(it.get('summary', it['id']))
-                    print(f"[Calendar Cleanup] Đã tự động xóa sự kiện quá hạn: {it.get('summary')} ({it['id']})")
-                except Exception as del_err:
-                    print(f"[Calendar Cleanup Error] Không thể xóa {it['id']}: {del_err}")
-                    
-        return len(deleted_items), deleted_items
-    except Exception as e:
-        print(f"[Calendar Cleanup Error] Lỗi kiểm tra lịch quá hạn: {e}")
-        return 0, []
-
 def them_lich_chot_nuoc(ngay_chot, so_khoi, so_ngay):
     if not GOOGLE_API_AVAILABLE or not os.path.exists('credentials.json'):
         return False, "Không tìm thấy file credentials.json"
@@ -666,13 +540,7 @@ def them_lich_chot_nuoc(ngay_chot, so_khoi, so_ngay):
         creds = Credentials.from_service_account_file('credentials.json', scopes=GOOGLE_SCOPES)
         service = build('calendar', 'v3', credentials=creds)
         
-        # 1. Tự động dọn dẹp các sự kiện chốt số quá hạn trước
-        try:
-            xoa_lich_dien_nuoc_qua_han(service=service)
-        except Exception:
-            pass
-
-        # 2. Xóa các sự kiện chốt nước trùng trong tương lai (tránh nhân bản lịch)
+        # 1. Search and delete existing events with the same title
         try:
             now = datetime.datetime.utcnow().isoformat() + 'Z'
             events_result = service.events().list(
@@ -687,7 +555,7 @@ def them_lich_chot_nuoc(ngay_chot, so_khoi, so_ngay):
                     except: pass
         except: pass
         
-        # 3. Insert new event at 19:00 (7:00 PM)
+        # 2. Insert new event at 19:00 (7:00 PM)
         event = {
             'summary': '💧 Lịch chốt số nước',
             'description': f'Hệ thống AnX nhắc nhở chốt nước.\n- Tiêu thụ thực tế: {so_khoi} khối/ngày\n- Số ngày dùng: {so_ngay} ngày.',
@@ -721,7 +589,7 @@ def trich_xuat_so_tuan(ten_thu_muc):
 SHEETS_ID = os.environ.get("SHEETS_ID", "1Rvz9rfQY6cH4sfIHQ8yIM6eykdiNJEXGseH03qPaf8I")
 
 def xac_dinh_sheet_cho_thu_muc(folder_name):
-    """Phân loại thư mục vào sheet tương ứng ('TOAN' hoặc 'TIENGVIET') dựa trên tên thư mục cha.
+    """Phân loại thư mục cha vào sheet 'TOAN' hoặc 'TIENGVIET' dựa trên từ khóa trong tên thư mục.
     Ví dụ: 'KNTT_TIENGVIET4_MNT_TUAN1' -> 'TIENGVIET'
            'TUAN1_KNTT_TOAN4_MNT'      -> 'TOAN'
     """
@@ -732,188 +600,27 @@ def xac_dinh_sheet_cho_thu_muc(folder_name):
         return "TOAN"
     return None
 
-_drive_scan_cache = {"time": 0, "data": None}
-
-def quet_tat_ca_tien_do_drive(drive_service, force_refresh=False):
-    """Quét toàn bộ thư mục PowerPoint trên Google Drive theo cấu trúc chuẩn:
-    - Tìm các thư mục cha có 'TUAN' hoặc 'KNTT'
-    - Sắp xếp tăng dần theo số tuần (trich_xuat_so_tuan)
-    - Đối chiếu file gốc (trong thu_muc_goc) với file đã xử lý (.pptx)
-    - Quyết định trạng thái hoàn thành duy nhất cho cả Telegram và Google Sheets:
-      + Chỉ khi file gốc ghép cặp thành công với file đã xử lý -> is_completed = True ('Hoàn thành' / '(hoàn thành)')
-      + Không ghép cặp hoặc chưa có file làm -> is_completed = False ('Chưa làm' / không có '(hoàn thành)')
-    """
-    global _drive_scan_cache
-    now = time.time()
-    if not force_refresh and _drive_scan_cache["data"] is not None and (now - _drive_scan_cache["time"] < 60):
-        return _drive_scan_cache["data"]
-
-    query_main = (f"'{POWERPOINT_FOLDER_ID}' in parents and trashed=false "
-                  f"and mimeType='application/vnd.google-apps.folder'")
-    results = drive_service.files().list(q=query_main, fields="files(id, name)", pageSize=1000).execute()
-    raw_folders = results.get('files', [])
-    main_folders = sorted(raw_folders, key=lambda x: (trich_xuat_so_tuan(x['name']), x['name']))
-
-    folders_data = []
-
-    for main_folder in main_folders:
-        folder_name = main_folder['name']
-        folder_id = main_folder['id']
-
-        if not ("TUAN" in folder_name.upper() or "KNTT" in folder_name.upper()):
-            continue
-
-        target_sheet = xac_dinh_sheet_cho_thu_muc(folder_name)
-        if not target_sheet:
-            continue
-
-        match_tuan = re.search(r'(?i)tuan\s*(\d+)', folder_name)
-        tien_to = f"Tuan{match_tuan.group(1)}_" if match_tuan else ""
-
-        query_sub = f"'{folder_id}' in parents and trashed=false"
-        sub_results = drive_service.files().list(
-            q=query_sub, fields="files(id, name, mimeType)", pageSize=1000
-        ).execute()
-
-        thu_muc_goc_id = None
-        processed_files = []
-
-        for item in sub_results.get('files', []):
-            if item['mimeType'] == 'application/vnd.google-apps.folder':
-                if item['name'].strip().lower() == "thu_muc_goc":
-                    thu_muc_goc_id = item['id']
-            elif item['name'].lower().endswith('.pptx'):
-                processed_files.append(item['name'])
-
-        items = []
-
-        if thu_muc_goc_id:
-            orig_results = drive_service.files().list(
-                q=(f"'{thu_muc_goc_id}' in parents and trashed=false "
-                   f"and mimeType!='application/vnd.google-apps.folder'"),
-                fields="files(name)", pageSize=1000
-            ).execute()
-            original_files = sorted([f['name'] for f in orig_results.get('files', [])
-                                     if f['name'].lower().endswith('.pptx')])
-            processed_files = sorted(processed_files)
-            matched_processed = set()
-
-            for orig in original_files:
-                orig_clean = re.sub(r'\s+', '', re.sub(r'(?i)\.pptx$', '', orig).strip().lower())
-                found = None
-                for proc in processed_files:
-                    proc_clean = re.sub(r'\s+', '', re.sub(r'(?i)\.pptx$', '', proc).strip().lower())
-                    if orig_clean in proc_clean:
-                        found = proc
-                        break
-                if found:
-                    items.append({
-                        "orig": orig,
-                        "proc": found,
-                        "display": found,
-                        "is_completed": True
-                    })
-                    matched_processed.add(found)
-                else:
-                    expected = (tien_to + orig) if (tien_to and not orig.lower().startswith(tien_to.lower())) else orig
-                    items.append({
-                        "orig": orig,
-                        "proc": expected,
-                        "display": expected,
-                        "is_completed": False
-                    })
-
-            for proc in processed_files:
-                if proc not in matched_processed:
-                    expected_orig = re.sub(r'(?i)^tuan\d+_', '', proc) if tien_to else proc
-                    display_name = (tien_to + proc) if (tien_to and not proc.lower().startswith(tien_to.lower())) else proc
-                    items.append({
-                        "orig": expected_orig,
-                        "proc": proc,
-                        "display": display_name,
-                        "is_completed": False
-                    })
-        else:
-            all_pptx = list(processed_files)
-            for item in sub_results.get('files', []):
-                if item['mimeType'] == 'application/vnd.google-apps.folder' and item['name'].strip().lower() != "thu_muc_goc":
-                    sub_sub = drive_service.files().list(
-                        q=f"'{item['id']}' in parents and trashed=false",
-                        fields="files(name, mimeType, id)", pageSize=1000
-                    ).execute()
-                    for ii in sub_sub.get('files', []):
-                        if ii['name'].lower().endswith('.pptx'):
-                            all_pptx.append(ii['name'])
-                        elif ii['mimeType'] == 'application/vnd.google-apps.folder':
-                            deep = drive_service.files().list(
-                                q=f"'{ii['id']}' in parents and trashed=false",
-                                fields="files(name, mimeType)", pageSize=1000
-                            ).execute()
-                            for ditem in deep.get('files', []):
-                                if ditem['name'].lower().endswith('.pptx'):
-                                    all_pptx.append(ditem['name'])
-
-            all_pptx = sorted(list(set(all_pptx)), key=len)
-            matched_indices = set()
-
-            for i in range(len(all_pptx)):
-                if i in matched_indices:
-                    continue
-                ci = re.sub(r'\s+', '', re.sub(r'(?i)\.pptx$', '', all_pptx[i]).strip().lower())
-                for j in range(i + 1, len(all_pptx)):
-                    if j in matched_indices:
-                        continue
-                    cj = re.sub(r'\s+', '', re.sub(r'(?i)\.pptx$', '', all_pptx[j]).strip().lower())
-                    if ci in cj:
-                        items.append({
-                            "orig": all_pptx[i],
-                            "proc": all_pptx[j],
-                            "display": all_pptx[j],
-                            "is_completed": True
-                        })
-                        matched_indices.add(i)
-                        matched_indices.add(j)
-                        break
-
-            for i in range(len(all_pptx)):
-                if i not in matched_indices:
-                    d_name = all_pptx[i]
-                    expected = (tien_to + d_name) if (tien_to and not d_name.lower().startswith(tien_to.lower())) else d_name
-                    items.append({
-                        "orig": d_name,
-                        "proc": expected,
-                        "display": expected,
-                        "is_completed": False
-                    })
-
-        folders_data.append({
-            "folder_name": folder_name,
-            "target_sheet": target_sheet,
-            "items": items
-        })
-
-    _drive_scan_cache["time"] = time.time()
-    _drive_scan_cache["data"] = folders_data
-    return folders_data
-
-def day_du_lieu_google_sheets(drive_service=None, folders_data=None):
+def day_du_lieu_google_sheets():
     """Quét Drive rồi phân loại ghi vào đúng Google Sheets ('TOAN' và 'TIENGVIET')
     theo cấu trúc A(STT) B(Thư mục cha) C(File gốc) D(File đã làm) E(Trạng thái).
     Sắp xếp tuần từ bé đến lớn tăng dần và STT tăng dần cho từng sheets.
-    Trạng thái 100% đồng bộ với Telegram: Có '(hoàn thành)' -> 'Hoàn thành', không có -> 'Chưa làm'.
     """
     if not GOOGLE_API_AVAILABLE or not os.path.exists('credentials.json'):
         return False, "Không tìm thấy credentials.json"
 
     try:
-        creds = Credentials.from_service_account_file('credentials.json', scopes=GOOGLE_SCOPES)
+        creds         = Credentials.from_service_account_file('credentials.json', scopes=GOOGLE_SCOPES)
+        drive_service = build('drive', 'v3', credentials=creds)
         sheets_service = build('sheets', 'v4', credentials=creds)
 
-        if folders_data is None:
-            if drive_service is None:
-                drive_service = build('drive', 'v3', credentials=creds)
-            folders_data = quet_tat_ca_tien_do_drive(drive_service)
+        # ── 1. Quét Drive (sắp xếp tuần từ bé đến lớn) ─────────────────────
+        query_main = (f"'{POWERPOINT_FOLDER_ID}' in parents and trashed=false "
+                      f"and mimeType='application/vnd.google-apps.folder'")
+        results     = drive_service.files().list(q=query_main, fields="files(id, name)", pageSize=1000).execute()
+        raw_folders = results.get('files', [])
+        main_folders = sorted(raw_folders, key=lambda x: (trich_xuat_so_tuan(x['name']), x['name']))
 
+        # Phân loại dữ liệu theo từng Sheet (TOAN và TIENGVIET)
         sheet_rows = {
             "TOAN": [],
             "TIENGVIET": []
@@ -923,24 +630,82 @@ def day_du_lieu_google_sheets(drive_service=None, folders_data=None):
             "TIENGVIET": 1
         }
 
-        for folder in folders_data:
-            target_sheet = folder["target_sheet"]
-            if target_sheet not in sheet_rows:
+        for main_folder in main_folders:
+            folder_name = main_folder['name']
+            folder_id   = main_folder['id']
+
+            if not ("TUAN" in folder_name.upper() or "KNTT" in folder_name.upper()):
                 continue
 
-            for it in folder["items"]:
-                stt = stt_counters[target_sheet]
-                status_str = "Hoàn thành" if it["is_completed"] else "Chưa làm"
-                sheet_rows[target_sheet].append([
-                    stt,
-                    folder["folder_name"],
-                    it["orig"],
-                    it["proc"],
-                    status_str
-                ])
-                stt_counters[target_sheet] += 1
+            target_sheet = xac_dinh_sheet_cho_thu_muc(folder_name)
+            if not target_sheet:
+                continue
 
+            match_tuan = re.search(r'(?i)tuan\s*(\d+)', folder_name)
+            tien_to    = f"Tuan{match_tuan.group(1)}_" if match_tuan else ""
+
+            query_sub   = f"'{folder_id}' in parents and trashed=false"
+            sub_results = drive_service.files().list(
+                q=query_sub, fields="files(id, name, mimeType)", pageSize=1000
+            ).execute()
+
+            thu_muc_goc_id  = None
+            processed_files = []
+
+            for item in sub_results.get('files', []):
+                if item['mimeType'] == 'application/vnd.google-apps.folder':
+                    if item['name'].strip().lower() == "thu_muc_goc":
+                        thu_muc_goc_id = item['id']
+                elif item['name'].lower().endswith('.pptx'):
+                    processed_files.append(item['name'])
+
+            if thu_muc_goc_id:
+                orig_results = drive_service.files().list(
+                    q=(f"'{thu_muc_goc_id}' in parents and trashed=false "
+                       f"and mimeType!='application/vnd.google-apps.folder'"),
+                    fields="files(name)", pageSize=1000
+                ).execute()
+                original_files  = sorted([f['name'] for f in orig_results.get('files', [])
+                                          if f['name'].lower().endswith('.pptx')])
+                processed_files = sorted(processed_files)
+                matched_processed = set()
+
+                for orig in original_files:
+                    orig_clean = re.sub(r'\s+', '', re.sub(r'(?i)\.pptx$', '', orig).strip().lower())
+                    found = None
+                    for proc in processed_files:
+                        proc_clean = re.sub(r'\s+', '', re.sub(r'(?i)\.pptx$', '', proc).strip().lower())
+                        if orig_clean in proc_clean:
+                            found = proc
+                            break
+                    # C = file gốc (thu_muc_goc), D = file đã xử lý
+                    stt = stt_counters[target_sheet]
+                    if found:
+                        sheet_rows[target_sheet].append([stt, folder_name, orig, found, "Hoàn thành"])
+                        matched_processed.add(found)
+                    else:
+                        # D = tên dự kiến (chưa tồn tại)
+                        expected = (tien_to + orig) if (tien_to and not orig.lower().startswith(tien_to.lower())) else orig
+                        sheet_rows[target_sheet].append([stt, folder_name, orig, expected, "Chưa làm"])
+                    stt_counters[target_sheet] += 1
+
+                # File processed không khớp gốc nào (thừa)
+                for proc in processed_files:
+                    if proc not in matched_processed:
+                        expected_orig = re.sub(r'(?i)^tuan\d+_', '', proc) if tien_to else proc
+                        stt = stt_counters[target_sheet]
+                        sheet_rows[target_sheet].append([stt, folder_name, expected_orig, proc, "Hoàn thành"])
+                        stt_counters[target_sheet] += 1
+            else:
+                # Không có thu_muc_goc → liệt kê processed_files trực tiếp
+                for proc in sorted(processed_files):
+                    stt = stt_counters[target_sheet]
+                    sheet_rows[target_sheet].append([stt, folder_name, "", proc, "Hoàn thành"])
+                    stt_counters[target_sheet] += 1
+
+        # ── 2. Ghi vào Google Sheets cho từng tab (TOAN và TIENGVIET) ────────
         sheet = sheets_service.spreadsheets()
+
         spreadsheet_info = sheet.get(spreadsheetId=SHEETS_ID).execute()
         existing_sheets = [s['properties']['title'] for s in spreadsheet_info.get('sheets', [])]
 
@@ -953,11 +718,13 @@ def day_du_lieu_google_sheets(drive_service=None, folders_data=None):
                 sheet.batchUpdate(spreadsheetId=SHEETS_ID, body=add_req).execute()
                 existing_sheets.append(s_name)
 
+            # Xóa toàn bộ dữ liệu cũ từ hàng 2
             sheet.values().clear(
                 spreadsheetId=SHEETS_ID,
                 range=f"'{s_name}'!A2:E"
             ).execute()
 
+            # Ghi dữ liệu mới từ hàng 2
             if rows_for_sheet:
                 sheet.values().update(
                     spreadsheetId=SHEETS_ID,
@@ -968,48 +735,155 @@ def day_du_lieu_google_sheets(drive_service=None, folders_data=None):
 
             summary_parts.append(f"{len(rows_for_sheet)} dòng vào '{s_name}'")
 
-        return True, "Đã ghi " + ", ".join(summary_parts) + "."
+        return True, f"Đã ghi " + ", ".join(summary_parts) + "."
 
     except Exception as e:
         return False, str(e)
 
 
-def tao_bao_cao_powerpoint(drive_service=None, folders_data=None):
+def tao_bao_cao_powerpoint():
     if not GOOGLE_API_AVAILABLE or not os.path.exists('credentials.json'):
         return "⚠️ Lỗi hệ thống: Không tìm thấy file <code>credentials.json</code>. Vui lòng thêm file này vào thư mục chứa code."
 
+    msg = "📊 <b>BÁO CÁO TIẾN ĐỘ POWERPOINT</b>\n━━━━━━━━━━━━━━━━━━━━━\n\n"
+
     try:
-        if folders_data is None:
-            if drive_service is None:
-                creds = Credentials.from_service_account_file('credentials.json', scopes=GOOGLE_SCOPES)
-                drive_service = build('drive', 'v3', credentials=creds)
-            folders_data = quet_tat_ca_tien_do_drive(drive_service)
+        creds         = Credentials.from_service_account_file('credentials.json', scopes=GOOGLE_SCOPES)
+        drive_service = build('drive', 'v3', credentials=creds)
 
-        msg = "📊 <b>BÁO CÁO TIẾN ĐỘ POWERPOINT</b>\n━━━━━━━━━━━━━━━━━━━━━\n\n"
-        co_du_lieu = False
+        query_main = (f"'{POWERPOINT_FOLDER_ID}' in parents and trashed=false "
+                      f"and mimeType='application/vnd.google-apps.folder'")
+        results     = drive_service.files().list(q=query_main, fields="files(id, name)", pageSize=1000).execute()
+        raw_folders = results.get('files', [])
 
-        for folder in folders_data:
-            folder_name = folder["folder_name"]
-            items = folder["items"]
+        main_folders = sorted(raw_folders, key=lambda x: (trich_xuat_so_tuan(x['name']), x['name']))
+        co_du_lieu   = False
+
+        for main_folder in main_folders:
+            folder_name = main_folder['name']
+            folder_id   = main_folder['id']
+
+            if not (folder_name.upper().startswith("TUAN") or
+                    folder_name.upper().startswith("KNTT") or
+                    "TUAN" in folder_name.upper()):
+                continue
+
             co_du_lieu = True
-
             msg += f"📁 <b>{escape_html(folder_name)}</b>\n  + Thư mục con: thu_muc_goc\n"
 
+            tien_to = ""
+            match_tuan = re.search(r'(?i)tuan\s*(\d+)', folder_name)
+            if match_tuan:
+                tien_to = f"Tuan{match_tuan.group(1)}_"
+
+            query_sub   = f"'{folder_id}' in parents and trashed=false"
+            sub_results = drive_service.files().list(
+                q=query_sub, fields="files(id, name, mimeType)", pageSize=1000
+            ).execute()
+
+            thu_muc_goc_id  = None
+            processed_files = []
+
+            for item in sub_results.get('files', []):
+                if item['mimeType'] == 'application/vnd.google-apps.folder':
+                    if item['name'].strip().lower() == "thu_muc_goc":
+                        thu_muc_goc_id = item['id']
+                elif item['name'].lower().endswith('.pptx'):
+                    processed_files.append(item['name'])
+
             file_list = []
-            for it in items:
-                if it["is_completed"]:
-                    file_list.append(f"    - {escape_html(it['display'])}(hoàn thành);")
-                else:
-                    file_list.append(f"    - {escape_html(it['display'])};")
 
-            if not file_list:
-                file_list.append("    - <i>Thư mục rỗng, chưa có file nào</i>;")
+            if thu_muc_goc_id:
+                orig_results = drive_service.files().list(
+                    q=(f"'{thu_muc_goc_id}' in parents and trashed=false "
+                       f"and mimeType!='application/vnd.google-apps.folder'"),
+                    fields="files(name)", pageSize=1000
+                ).execute()
+                original_files  = sorted([f['name'] for f in orig_results.get('files', [])
+                                          if f['name'].lower().endswith('.pptx')])
+                processed_files = sorted(processed_files)
+                matched_processed = set()
 
-            file_list.sort()
-            block = "\n".join(file_list)
-            if block.endswith(";"):
-                block = block[:-1] + "."
-            msg += block + "\n\n"
+                for orig in original_files:
+                    orig_clean = re.sub(r'\s+', '', re.sub(r'(?i)\.pptx$', '', orig).strip().lower())
+                    found = None
+                    for proc in processed_files:
+                        proc_clean = re.sub(r'\s+', '', re.sub(r'(?i)\.pptx$', '', proc).strip().lower())
+                        if orig_clean in proc_clean:
+                            found = proc
+                            break
+                    if found:
+                        file_list.append(f"    - {escape_html(found)}(hoàn thành);")
+                        matched_processed.add(found)
+                    else:
+                        display_name = orig
+                        if tien_to and not orig.lower().startswith(tien_to.lower()):
+                            display_name = tien_to + orig
+                        file_list.append(f"    - {escape_html(display_name)};")
+
+                for proc in processed_files:
+                    if proc not in matched_processed:
+                        display_name = proc
+                        if tien_to and not proc.lower().startswith(tien_to.lower()):
+                            display_name = tien_to + proc
+                        file_list.append(f"    - {escape_html(display_name)};")
+
+                if not original_files and not processed_files:
+                    file_list.append("    - <i>Thư mục gốc trống, chưa có file nào</i>;")
+
+            else:
+                all_pptx = list(processed_files)
+                for item in sub_results.get('files', []):
+                    if item['mimeType'] == 'application/vnd.google-apps.folder' and item['name'].strip().lower() != "thu_muc_goc":
+                        sub_sub = drive_service.files().list(
+                            q=f"'{item['id']}' in parents and trashed=false",
+                            fields="files(name, mimeType, id)", pageSize=1000
+                        ).execute()
+                        for ii in sub_sub.get('files', []):
+                            if ii['name'].lower().endswith('.pptx'):
+                                all_pptx.append(ii['name'])
+                            elif ii['mimeType'] == 'application/vnd.google-apps.folder':
+                                deep = drive_service.files().list(
+                                    q=f"'{ii['id']}' in parents and trashed=false",
+                                    fields="files(name, mimeType)", pageSize=1000
+                                ).execute()
+                                for ditem in deep.get('files', []):
+                                    if ditem['name'].lower().endswith('.pptx'):
+                                        all_pptx.append(ditem['name'])
+
+                all_pptx = sorted(list(set(all_pptx)), key=len)
+                matched_indices = set()
+
+                for i in range(len(all_pptx)):
+                    if i in matched_indices:
+                        continue
+                    ci = re.sub(r'\s+', '', re.sub(r'(?i)\.pptx$', '', all_pptx[i]).strip().lower())
+                    for j in range(i + 1, len(all_pptx)):
+                        if j in matched_indices:
+                            continue
+                        cj = re.sub(r'\s+', '', re.sub(r'(?i)\.pptx$', '', all_pptx[j]).strip().lower())
+                        if ci in cj:
+                            file_list.append(f"    - {escape_html(all_pptx[j])}(hoàn thành);")
+                            matched_indices.add(i)
+                            matched_indices.add(j)
+                            break
+
+                for i in range(len(all_pptx)):
+                    if i not in matched_indices:
+                        d_name = all_pptx[i]
+                        if tien_to and not d_name.lower().startswith(tien_to.lower()):
+                            d_name = tien_to + d_name
+                        file_list.append(f"    - {escape_html(d_name)};")
+
+                if not all_pptx:
+                    file_list.append("    - <i>Thư mục rỗng, chưa có file nào</i>;")
+
+            if file_list:
+                file_list.sort()
+                block = "\n".join(file_list)
+                if block.endswith(";"):
+                    block = block[:-1] + "."
+                msg += block + "\n\n"
 
         if not co_du_lieu:
             msg += "<i>Không tìm thấy thư mục nào chứa TUAN hoặc KNTT.</i>"
@@ -1265,10 +1139,6 @@ def lay_thoi_tiet_va_tin_tuc_hien_tai(include_news=True):
                 cid_str     = "broadcast_weather"
                 if cid_str not in sent_articles_set:
                     sent_articles_set[cid_str] = set()
-                # Nếu tất cả các bài Google News đã nằm trong tập đã gửi -> Tự động reset để luôn có tin thời sự mới nhất phục vụ người dùng
-                available_items = [it for it in items if it.link and it.link.text.strip() not in sent_articles_set[cid_str]]
-                if len(available_items) < 3:
-                    sent_articles_set[cid_str].clear()
                 for item in items:
                     link = item.link.text.strip()
                     if link in sent_articles_set[cid_str]:
@@ -1379,13 +1249,10 @@ def tim_toa_do_theo_ten(ten_dia_diem):
         pass
     return {"thanh_cong": False}
 
-def lay_tat_ca_bai_viet_ngau_nhien(sort_by_date=True, chi_lay_hom_nay=True):
-    import concurrent.futures
-    import email.utils
-    import urllib.parse
-
-    headers   = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
-    nguon_rss = [val for val in DANH_SACH_TRANG.values()]
+def lay_tat_ca_bai_viet_ngau_nhien(sort_by_date=False):
+    danh_sach_tong  = []
+    headers         = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    nguon_rss       = [val for val in DANH_SACH_TRANG.values()]
 
     if TRANG_THAI_THOI_TIET == "MUA_CA_NGAY":
         nguon_rss.append({"ten": "⚠️ CẢNH BÁO MƯA LŨ",
@@ -1396,110 +1263,64 @@ def lay_tat_ca_bai_viet_ngau_nhien(sort_by_date=True, chi_lay_hom_nay=True):
     nguon_rss.append({"ten": "🌐 Tin Nổi Bật",
                       "muc": ["https://news.google.com/rss?hl=vi&gl=VN&ceid=VN:vi"]})
 
-    now_dt = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7)))
-    now_ts = now_dt.timestamp()
-    min_ts = now_ts - (36 * 3600)
-
-    url_pairs = []
     for t_info in nguon_rss:
         for url in t_info["muc"]:
-            url_pairs.append((t_info, url))
-
-    def fetch_rss_feed(pair):
-        t_info, url = pair
-        articles = []
-        try:
-            res = requests.get(url, headers=headers, timeout=6)
-            res.encoding = 'utf-8'
-            if res.status_code != 200:
-                return articles
-            try:    soup = BeautifulSoup(res.text, 'xml')
-            except: soup = BeautifulSoup(res.text, 'html.parser')
-            for item in soup.find_all('item')[:15]:
-                raw_title = item.title.text.strip() if item.title else "News"
-                title     = html.unescape(raw_title)
-                if " - " in title:
-                    title = " - ".join(title.split(" - ")[:-1])
-                raw_desc  = item.description.text.strip() if item.description else ""
-                desc      = html.unescape(raw_desc)
-                link      = item.link.text.strip() if item.link else ""
-                ts        = now_ts
-                pub_str   = ""
-                is_too_old = False
-                if item.pubDate and item.pubDate.text:
-                    try:
-                        p_dt = email.utils.parsedate_to_datetime(item.pubDate.text)
-                        ts = p_dt.timestamp()
-                        pub_str = item.pubDate.text.strip()
-                        if p_dt.year < now_dt.year:
-                            is_too_old = True
-                        elif chi_lay_hom_nay and ts < min_ts:
-                            is_too_old = True
-                    except Exception:
-                        ts = now_ts
-
-                if is_too_old:
+            try:
+                res = requests.get(url, headers=headers, timeout=10)
+                res.encoding = 'utf-8'
+                if res.status_code != 200:
                     continue
-
-                if not pub_str:
-                    pub_str = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone(datetime.timedelta(hours=7))).strftime('%a, %d %b %Y %H:%M:%S +0700')
-
-                img_url   = None
-                enc       = item.find('enclosure')
-                if enc and 'url' in enc.attrs:
-                    img_url = enc['url']
-                else:
+                try:    soup = BeautifulSoup(res.text, 'xml')
+                except: soup = BeautifulSoup(res.text, 'html.parser')
+                for item in soup.find_all('item')[:15]:
+                    raw_title = item.title.text.strip() if item.title else "News"
+                    title     = html.unescape(raw_title)
+                    # Xử lý cắt bỏ phần "- Tên Báo" do Google News tự động nối thêm vào cuối title
+                    if " - " in title:
+                        title = " - ".join(title.split(" - ")[:-1])
+                    raw_desc  = item.description.text.strip() if item.description else ""
+                    desc      = html.unescape(raw_desc)
+                    link      = item.link.text.strip() if item.link else ""
+                    import email.utils
                     try:
-                        img_tag = BeautifulSoup(desc, 'html.parser').find('img')
-                        if img_tag and 'src' in img_tag.attrs:
-                            img_url = img_tag['src']
+                        ts = email.utils.parsedate_to_datetime(item.pubDate.text).timestamp() if item.pubDate else 0
                     except:
-                        pass
-                if img_url and img_url.startswith("http") and "wsrv.nl" not in img_url:
-                    img_url = f"https://wsrv.nl/?url={urllib.parse.quote(img_url)}"
-                try:    c_desc = BeautifulSoup(desc, 'html.parser').get_text().strip()
-                except: c_desc = desc
-                c_desc = html.unescape(c_desc)
-                if len(c_desc) > 240:
-                    c_desc = c_desc[:240] + "..."
-                if link:
-                    articles.append({
-                        "title": title, "description": c_desc,
-                        "link": link,   "image": img_url,
-                        "author": t_info["ten"], "source": t_info["ten"],
-                        "pubDate": pub_str,
-                        "timestamp": ts
-                    })
-        except Exception:
-            pass
-        return articles
-
-    danh_sach_tong = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
-        results = executor.map(fetch_rss_feed, url_pairs)
-        for res_list in results:
-            danh_sach_tong.extend(res_list)
-
-    seen_links = set()
-    unique_danh_sach = []
-    for b in danh_sach_tong:
-        if b["link"] not in seen_links:
-            seen_links.add(b["link"])
-            unique_danh_sach.append(b)
-
+                        ts = 0
+                    img_url   = None
+                    enc       = item.find('enclosure')
+                    if enc and 'url' in enc.attrs:
+                        img_url = enc['url']
+                    else:
+                        try:
+                            img_tag = BeautifulSoup(desc, 'html.parser').find('img')
+                            if img_tag and 'src' in img_tag.attrs:
+                                img_url = img_tag['src']
+                        except:
+                            pass
+                    try:    c_desc = BeautifulSoup(desc, 'html.parser').get_text().strip()
+                    except: c_desc = desc
+                    c_desc = html.unescape(c_desc)
+                    if len(c_desc) > 240:
+                        c_desc = c_desc[:240] + "..."
+                    if link:
+                        danh_sach_tong.append({
+                            "title": title, "description": c_desc,
+                            "link": link,   "image": img_url,
+                            "author": t_info["ten"], "source": t_info["ten"],
+                            "timestamp": ts
+                        })
+            except:
+                continue
     if sort_by_date:
-        unique_danh_sach.sort(key=lambda x: x.get('timestamp', 0), reverse=True)
+        danh_sach_tong.sort(key=lambda x: x.get('timestamp', 0), reverse=True)
     else:
-        unique_danh_sach.sort(key=lambda x: x.get('timestamp', 0), reverse=True)
-        top_fresh = unique_danh_sach[:12]
-        random.shuffle(top_fresh)
-        unique_danh_sach = top_fresh + unique_danh_sach[12:]
-    return unique_danh_sach
+        random.shuffle(danh_sach_tong)
+    return danh_sach_tong
 
 def lay_bai_viet_moi_chua_gui(chat_id_str, so_luong=5):
     if chat_id_str not in sent_articles_set:
         sent_articles_set[chat_id_str] = set()
-    tat_ca_tin = lay_tat_ca_bai_viet_ngau_nhien(sort_by_date=True, chi_lay_hom_nay=True)
+    tat_ca_tin = lay_tat_ca_bai_viet_ngau_nhien()
     chua_gui   = [b for b in tat_ca_tin if b['link'] not in sent_articles_set[chat_id_str]]
     if len(chua_gui) < so_luong:
         sent_articles_set[chat_id_str].clear()
@@ -1532,7 +1353,7 @@ def job_cap_nhat_docs_tin_tuc():
         noi_dung += "🌍 ĐIỂM TIN BÁO CHÍ TRONG NGÀY\n"
         noi_dung += "─" * 38 + "\n"
 
-        tin_tuc = lay_tat_ca_bai_viet_ngau_nhien(sort_by_date=True, chi_lay_hom_nay=True)[:15]
+        tin_tuc = lay_tat_ca_bai_viet_ngau_nhien()[:15]
         if not tin_tuc:
             noi_dung += "Không có dữ liệu tin tức mới.\n"
         else:
@@ -1555,28 +1376,18 @@ def job_cap_nhat_docs_tin_tuc():
 
 def job_tu_dong_day_tin():
     try:
-        ht_time = time.time()
-        tu_dong_khoi_phuc_chat_id()
-        with json_lock:
-            # Lọc bỏ các chat_id giả lập trong unit test nếu đã có chat thực tế
-            all_chats = [c for c in active_auto_news_chats if str(c) not in ["12345678", "mock_chat_id"]]
-            if not all_chats:
-                all_chats = list(active_auto_news_chats)
-            chats_to_send = all_chats
-
+        ht_time     = time.time()
+        with json_lock: chats_to_send = list(active_auto_news_chats)
         valid_chats = [c for c in chats_to_send
-                       if ht_time - user_last_news_sent.get(str(c), 0) >= 1800]
+                       if ht_time - user_last_news_sent.get(str(c), 0) >= 3600]
         if not valid_chats:
-            print("[News Scheduler] Không có chat_id nào cần đẩy tin hoặc chưa qua 30 phút.")
             return
 
-        tat_ca_tin = lay_tat_ca_bai_viet_ngau_nhien(sort_by_date=True, chi_lay_hom_nay=True)
+        tat_ca_tin = lay_tat_ca_bai_viet_ngau_nhien()
         if not tat_ca_tin:
-            print("[News Scheduler] Không thu thập được tin tức mới.")
             return
 
-        sent_to_any = False
-        for chat_id in set(valid_chats):
+        for chat_id in valid_chats:
             chat_str = str(chat_id)
             if chat_str not in sent_articles_set:
                 sent_articles_set[chat_str] = set()
@@ -1600,38 +1411,22 @@ def job_tu_dong_day_tin():
                            f"📝 <i>{escape_html(bai['description'])}</i>\n\n"
                            f"📰 Nguồn: <code>{escape_html(bai['source'])}</code>\n"
                            f"🔗 <a href='{bai['link']}'>[Đọc bài viết đầy đủ tại đây]</a>")
-                if bai.get('image'):
+                if bai['image']:
                     gui_anh_telegram(chat_id, bai['image'], caption)
                 else:
                     gui_tin_nhan_telegram(chat_id, caption, parse_mode="HTML", disable_noti=True)
             user_last_news_sent[chat_str] = time.time()
-            sent_to_any = True
-            print(f"[News Scheduler] Đã đẩy tin tức thành công tới chat: {chat_id}")
-        if sent_to_any:
-            save_data()
-    except Exception as e:
-        print(f"[News Scheduler Error] Lỗi đẩy tin tức tự động: {e}")
+        save_data()
+    except:
+        pass
 
 def job_thoi_tiet_hang_gio():
     try:
         ht   = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7)))
         hour = ht.hour
         cap_nhat_trang_thai_thoi_tiet()
-        tu_dong_khoi_phuc_chat_id()
+        with json_lock: chats = list(active_auto_news_chats)
 
-        # Luôn tự động quét dọn dẹp các lịch chốt điện nước quá hạn trên Google Calendar mỗi giờ
-        try:
-            xoa_lich_dien_nuoc_qua_han()
-        except Exception:
-            pass
-
-        with json_lock:
-            all_chats = [c for c in active_auto_news_chats if str(c) not in ["12345678", "mock_chat_id"]]
-            if not all_chats:
-                all_chats = list(active_auto_news_chats)
-            chats = all_chats
-
-        print(f"[Weather Scheduler] Bắt đầu gửi thời tiết hàng giờ ({hour}h). Số chat nhận: {len(chats)}")
         for chat_id in chats:
             chat_str = str(chat_id)
             if hour == 0:
@@ -1644,10 +1439,10 @@ def job_thoi_tiet_hang_gio():
             if old_pin:
                 try:
                     requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/unpinChatMessage",
-                                  json={"chat_id": chat_id, "message_id": old_pin}, timeout=10)
+                                  json={"chat_id": chat_id, "message_id": old_pin}, timeout=5)
                     requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/deleteMessage",
-                                  json={"chat_id": chat_id, "message_id": old_pin}, timeout=10)
-                except Exception:
+                                  json={"chat_id": chat_id, "message_id": old_pin}, timeout=5)
+                except:
                     pass
 
             try:
@@ -1655,37 +1450,27 @@ def job_thoi_tiet_hang_gio():
                     f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
                     json={"chat_id": chat_id, "text": noi_dung, "parse_mode": "HTML",
                           "disable_web_page_preview": True, "disable_notification": True},
-                    timeout=15
+                    timeout=5
                 )
                 if res.status_code == 200:
                     new_msg_id = res.json()['result']['message_id']
-                    try:
-                        requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/pinChatMessage",
-                                      json={"chat_id": chat_id, "message_id": new_msg_id,
-                                            "disable_notification": True}, timeout=10)
-                    except Exception:
-                        pass
+                    requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/pinChatMessage",
+                                  json={"chat_id": chat_id, "message_id": new_msg_id,
+                                        "disable_notification": True}, timeout=5)
                     pinned_weather_msgs[chat_str] = new_msg_id
-                    print(f"[Weather Scheduler] Gửi thành công tới chat: {chat_id} (msg: {new_msg_id})")
-                else:
-                    print(f"[Weather Scheduler Error] Mã phản hồi Telegram {res.status_code}: {res.text}")
-            except Exception as e:
-                print(f"[Weather Scheduler Error] Lỗi gửi sendMessage chat {chat_id}: {e}")
+            except:
+                pass
 
             if img_url:
                 gui_anh_telegram(chat_id, img_url, img_caption)
         save_data()
-    except Exception as e:
-        print(f"[Weather Scheduler Error] Lỗi tổng thể job thời tiết: {e}")
+    except Exception:
+        pass
 
-try:
-    scheduler = BackgroundScheduler(timezone="Asia/Ho_Chi_Minh")
-except Exception:
-    scheduler = BackgroundScheduler()
+scheduler = BackgroundScheduler()
 scheduler.add_job(func=job_tu_dong_day_tin,    trigger="cron", minute=30)
 scheduler.add_job(func=job_thoi_tiet_hang_gio, trigger="cron", minute=0)
 scheduler.add_job(func=job_cap_nhat_docs_tin_tuc, trigger="cron", hour=0, minute=1)
-scheduler.add_job(func=xoa_lich_dien_nuoc_qua_han, trigger="cron", minute=15)
 scheduler.start()
 
 # =====================================================================
@@ -1732,7 +1517,7 @@ def api_daily_news():
         aqi_level = res_aqi['list'][0]['main']['aqi']
         pm25      = res_aqi['list'][0]['components'].get('pm2_5', 0)
         trang_thai = xac_dinh_trang_thai_thoi_tiet(c_temp, feels_like, c_desc, n_pop, humidity)
-        tin_tuc   = lay_tat_ca_bai_viet_ngau_nhien(sort_by_date=True, chi_lay_hom_nay=True)[:15]
+        tin_tuc   = lay_tat_ca_bai_viet_ngau_nhien()[:15]
         data_response = {
             "timestamp": datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7))).strftime('%H:%M %d/%m/%Y'),
             "location": ten_vi_tri,
@@ -1809,34 +1594,6 @@ def xu_ly_telegram_update(data):
         cmd = text.split('@')[0].strip() if text else ""
 
         # ── Gemini AI ──
-                # ── Dọn dẹp lịch gán số điện nước quá hạn ──
-        if cmd in [".xoalichquahan", "/cleanpastcalendar", ".donlich", "menu_donlich"]:
-            def xu_ly_don_lich():
-                count, items = xoa_lich_dien_nuoc_qua_han()
-                if count > 0:
-                    gui_tin_nhan_telegram(chat_id, f"✅ <b>Đã dọn dẹp {count} lịch điện nước quá hạn trên Google Calendar!</b>\n- Chi tiết: {', '.join(items[:5])}", parse_mode="HTML")
-                else:
-                    gui_tin_nhan_telegram(chat_id, "ℹ️ <b>Không có lịch điện nước quá hạn nào cần xóa trên Google Calendar.</b>", parse_mode="HTML")
-            threading.Thread(target=xu_ly_don_lich, daemon=True).start()
-            return
-
-        
-        if cmd.startswith("/duan") or "@botantigravity" in text:
-            antigravity_sessions.add(str(chat_id))
-            if str(chat_id) not in antigravity_msg_history:
-                antigravity_msg_history[str(chat_id)] = []
-            if message_id:
-                antigravity_msg_history[str(chat_id)].append(message_id)
-
-        if cmd.startswith("/ketthuc"):
-            if str(chat_id) in antigravity_sessions:
-                antigravity_sessions.remove(str(chat_id))
-                old_mids = antigravity_msg_history.pop(str(chat_id), [])
-                if message_id:
-                    old_mids.append(message_id)
-                for mid in old_mids:
-                    xoa_tin_nhan(chat_id, mid)
-
         if cmd.startswith("/startgemini") or cmd.startswith("/geminichat") or cmd == "menu_startgemini":
             cau_hoi = (text.replace("/startgemini", "").replace("/geminichat", "")
                            .replace(f"@{AUTHORIZED_USERNAME}", "").strip() if text else "")
@@ -1854,7 +1611,7 @@ def xu_ly_telegram_update(data):
             return
 
         if cmd.startswith("/endgemini") or cmd == "menu_endgemini":
-            if str(chat_id) in ai_chat_sessions or str(chat_id) in antigravity_sessions:
+            if str(chat_id) in ai_chat_sessions:
                 ai_chat_sessions.remove(str(chat_id))
                 gui_tin_nhan_telegram(
                     chat_id,
@@ -2054,7 +1811,7 @@ def xu_ly_telegram_update(data):
                     last_report_msgs[chat_id] = list(new_ids)
                     save_data()
 
-                    # 2. Tiến hành đồng bộ Google Sheets phân loại 2 tab (TOAN, TIENGVIET) từ cache chuẩn
+                    # 2. Sau khi Telegram trả đủ nội dung -> Tiến hành đồng bộ Google Sheets phân loại 2 tab (TOAN, TIENGVIET)
                     sheets_success, sheets_msg = day_du_lieu_google_sheets()
                     sync_text = (
                         f"📊 <b>Đồng bộ Google Sheets:</b> ✅ Thành công ({escape_html(sheets_msg)})"
@@ -2626,16 +2383,15 @@ def xu_ly_telegram_update(data):
 # =====================================================================
 # [PHẦN 10] FLASK ROUTES (Webhook + Polling)
 # =====================================================================
-if TELEGRAM_BOT_TOKEN:
-    @app.route(f'/{TELEGRAM_BOT_TOKEN}', methods=['POST'])
-    def telegram_webhook():
-        try:
-            data = request.get_json()
-            if data:
-                threading.Thread(target=xu_ly_telegram_update, args=(data,), daemon=True).start()
-            return "OK", 200
-        except Exception:
-            return "OK", 200
+@app.route(f'/{TELEGRAM_BOT_TOKEN}', methods=['POST'])
+def telegram_webhook():
+    try:
+        data = request.get_json()
+        if data:
+            threading.Thread(target=xu_ly_telegram_update, args=(data,), daemon=True).start()
+        return "OK", 200
+    except Exception:
+        return "OK", 200
 
 @app.route('/webhook', methods=['POST'])
 def telegram_generic_webhook():
@@ -2651,555 +2407,12 @@ def telegram_generic_webhook():
 def ping():
     return "Pong", 200
 
-BOILERPLATE_SKIP_PHRASES = [
-    'liên hệ', 'bản quyền', 'hotline', 'quảng cáo', 'tải app',
-    'email:', 'đường dây nóng', 'vui lòng nhập đủ', 'link bài gốc',
-    'tổng biên tập', 'giấy phép xuất bản', 'cấm sao chép', 'chia sẻ bài viết',
-    'chia sẻ', 'chi sẻ', 'chia sẻ qua', 'chi sẻ qua', 'chia sẻ lên', 'chia sẻ với', 'chia sẻ qua facebook',
-    'chia sẻ qua twitter', 'chia sẻ qua email', 'chia sẻ qua zalo',
-    'thẻ:', 'từ khóa:', 'tags:', 'tag:', 'chủ đề:',
-    'xem thêm:', 'tin liên quan:', 'bài viết liên quan:', 'đọc tiếp:',
-    'xem các bài viết của tác giả', 'bình luận', 'ý kiến bạn đọc', 'báo điện tử'
-]
-
-def _clean_str(text):
-    if not text:
-        return ""
-    return re.sub(r'\s+', ' ', text).strip()
-
-def _clean_author_str(author):
-    if not author:
-        return ""
-    a = _clean_str(author)
-    a = re.sub(r'(?i)xem các bài viết của tác giả.*$', '', a).strip()
-    a = re.sub(r'(?i)^(tác giả|phóng viên|bài|ảnh|theo|nguồn)\s*:\s*', '', a).strip()
-    return a
-
-def _resolve_best_img(img_tag, base_url=""):
-    if not img_tag:
-        return ""
-    candidates = [
-        img_tag.get('data-large-src'),
-        img_tag.get('data-src'),
-        img_tag.get('data-original'),
-        img_tag.get('data-lazy-src'),
-        img_tag.get('data-actualsrc'),
-        img_tag.get('data-cdn-src'),
-        img_tag.get('src')
-    ]
-    for c in candidates:
-        if c and not c.startswith('data:') and 'blank.gif' not in c and '1x1' not in c and 'placeholder' not in c:
-            c = c.strip()
-            if c.startswith('//'):
-                return 'https:' + c
-            if c.startswith('/') and base_url:
-                try:
-                    return urllib.parse.urljoin(base_url, c)
-                except Exception:
-                    pass
-            return c
-    srcset = img_tag.get('data-srcset') or img_tag.get('srcset')
-    if srcset:
-        parts = srcset.split(',')
-        if parts:
-            c = parts[-1].strip().split(' ')[0]
-            if c and not c.startswith('data:'):
-                if c.startswith('//'): return 'https:' + c
-                if c.startswith('/') and base_url:
-                    try: return urllib.parse.urljoin(base_url, c)
-                    except: pass
-                return c
-    return ""
-
-def trich_xuat_noi_dung_bai_bao(url, title="", description=""):
-    """
-    Trích xuất toàn văn 100% nội dung bài báo theo chiến lược 5 tầng:
-    1. Schema JSON-LD (NewsArticle, Article, BlogPosting)
-    2. Thẻ ngữ nghĩa <article>, <main>
-    3. CSS Selectors chuẩn báo chí Việt Nam (#maincontent, .detail-content, .article__body, .fck_detail...)
-    4. Domain-specific rules (Tiền Phong phóng sự ảnh, VietnamNet, Soha, Dân Trí, VnExpress...)
-    5. Phân tích mật độ văn bản (heuristic density)
-    Trả về dữ liệu chuẩn JSON không cắt ngắn và không tạo văn bản nhân tạo giả mạo.
-    """
-    now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    now_str = datetime.datetime.now().strftime("%H:%M %d/%m/%Y")
-    
-    result = {
-        "source_name": "",
-        "article_url": url,
-        "canonical_url": url,
-        "title": title or "",
-        "author": "",
-        "published_at": "",
-        "updated_at": "",
-        "summary": description or "",
-        "content_html": "",
-        "content_text": "",
-        "headings": [],
-        "images": [],
-        "content_status": "failed",
-        "extraction_method": "rss_only",
-        "extraction_error": None,
-        "paragraph_count": 0,
-        "content_length": 0,
-        "fetched_at": now_iso,
-        # Giữ các key cũ để tương thích 100% frontend & bot telegram
-        "url": url,
-        "paragraphs": [],
-        "sapo": description or "",
-        "published_time": now_str,
-        "total_paragraphs": 0
-    }
-
-    if not url or url == "#" or not url.startswith("http"):
-        if description:
-            try:
-                clean_desc = _clean_str(BeautifulSoup(description, 'html.parser').get_text()) if '<' in description else _clean_str(description)
-            except Exception:
-                clean_desc = _clean_str(description)
-            if clean_desc:
-                paras = [p.strip() for p in re.split(r'\n+|\r+', clean_desc) if len(p.strip()) > 0]
-                if not paras:
-                    paras = [clean_desc]
-                result["paragraphs"] = paras
-                result["paragraph_count"] = len(paras)
-                result["total_paragraphs"] = len(paras)
-                result["content_text"] = "\n\n".join(paras)
-                result["content_html"] = "".join(f"<p>{p}</p>" for p in paras)
-                result["content_status"] = "summary_only"
-                result["extraction_method"] = "rss_description"
-                result["extraction_error"] = None
-                return result
-        result["extraction_error"] = "URL không hợp lệ hoặc rỗng"
-        result["content_status"] = "failed"
-        return result
-
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36",
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
-        "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7",
-        "Cache-Control": "no-cache"
-    }
-
-    resp = None
-    last_err = None
-    for attempt in range(2):
-        try:
-            resp = requests.get(url, headers=headers, timeout=8.0, allow_redirects=True)
-            if resp.status_code == 200:
-                break
-        except Exception as e:
-            last_err = str(e)
-
-    if resp is None:
-        result["extraction_error"] = f"Lỗi kết nối sau 2 lần thử: {last_err}"
-        result["content_status"] = "failed"
-        return result
-
-    if resp.status_code in [403, 429]:
-        result["extraction_error"] = f"Bị chặn bởi server nguồn (HTTP {resp.status_code})"
-        result["content_status"] = "blocked"
-        return result
-    elif resp.status_code != 200:
-        result["extraction_error"] = f"Lỗi HTTP {resp.status_code}"
-        result["content_status"] = "failed"
-        return result
-
-    html_text = resp.text
-    if any(cf in html_text.lower() for cf in ['cf-browser-verification', 'ray id:', 'checking your browser before accessing', 'just a moment...']):
-        result["extraction_error"] = "Bị chặn bởi Cloudflare / Anti-bot"
-        result["content_status"] = "blocked"
-        return result
-
-    resp.encoding = resp.apparent_encoding or 'utf-8'
-    soup = BeautifulSoup(resp.text, 'html.parser')
-
-    # Canonical URL
-    canon_el = soup.find('link', rel='canonical')
-    canonical_url = canon_el.get('href', url).strip() if canon_el else resp.url
-    result["canonical_url"] = canonical_url
-
-    # Hostname / Source name
-    domain = urllib.parse.urlparse(canonical_url).netloc.lower()
-    if 'tienphong.vn' in domain: result["source_name"] = "Tiền Phong"
-    elif 'vietnamnet.vn' in domain: result["source_name"] = "VietnamNet"
-    elif 'dantri.com.vn' in domain: result["source_name"] = "Dân Trí"
-    elif 'vnexpress.net' in domain: result["source_name"] = "VnExpress"
-    elif 'tuoitre.vn' in domain: result["source_name"] = "Tuổi Trẻ"
-    elif 'thanhnien.vn' in domain: result["source_name"] = "Thanh Niên"
-    elif 'soha.vn' in domain: result["source_name"] = "Soha"
-    elif 'vtv.vn' in domain: result["source_name"] = "VTV News"
-    elif 'laodong.vn' in domain: result["source_name"] = "Lao Động"
-    elif 'plo.vn' in domain: result["source_name"] = "Pháp Luật TP.HCM"
-    elif 'baogiaothong.vn' in domain: result["source_name"] = "Báo Giao Thông"
-    elif 'kenh14.vn' in domain: result["source_name"] = "Kênh 14"
-    else: result["source_name"] = domain.replace('www.', '')
-
-    # Page Title
-    h1 = soup.find('h1')
-    og_title = soup.find('meta', property='og:title')
-    extracted_title = _clean_str(h1.get_text() if h1 else (og_title.get('content', '') if og_title else ''))
-    if extracted_title:
-        result["title"] = extracted_title
-
-    # Published date & Updated date
-    pub_date = ""
-    time_meta = soup.find('meta', property=lambda p: p and 'published_time' in p.lower())
-    if time_meta and time_meta.get('content'):
-        pub_date = time_meta['content'].strip()
-    if not pub_date:
-        time_tag = soup.find('time')
-        if time_tag:
-            pub_date = _clean_str(time_tag.get('datetime', '') or time_tag.get_text())
-    if not pub_date:
-        date_el = soup.find(class_=lambda c: c and any(k in str(c).lower() for k in ['date-time', 'datetime', 'dt-text-13px', 'publish-date']))
-        if date_el:
-            pub_date = _clean_str(date_el.get_text())
-
-    # Sapo
-    sapo_el = soup.find(class_=lambda c: c and any(k in str(c).lower() for k in ['sapo', 'lead', 'detail-sapo', 'singular-sapo', 'content-detail-sapo', 'article__sapo']))
-    if not sapo_el:
-        sapo_el = soup.find('h2', class_=lambda c: c and any(k in str(c).lower() for k in ['sapo', 'lead', 'description']))
-    sapo_text = _clean_str(sapo_el.get_text()) if sapo_el else _clean_str(description)
-    result["summary"] = sapo_text
-    result["sapo"] = sapo_text
-
-    # Author
-    author_text = ""
-    author_el = soup.find(class_=lambda c: c and any(k in str(c).lower() for k in ['author', 'tac-gia', 'byline', 'journalist', 'article__author', 'details__author']))
-    if not author_el:
-        author_el = soup.find('a', rel='author') or soup.find(attrs={"itemprop": "author"})
-    if author_el:
-        author_text = _clean_author_str(author_el.get_text())
-
-    # Check Schema JSON-LD (Tầng 1)
-    json_ld_body = ""
-    for s in soup.find_all('script', type='application/ld+json'):
-        try:
-            raw_s = s.string or s.get_text() or ''
-            clean_s = re.sub(r'[\x00-\x1f\x7f-\x9f]', lambda m: ' ' if m.group() in '\n\r' else '', raw_s).strip()
-            if not clean_s: continue
-            data = json.loads(clean_s)
-            items = data if isinstance(data, list) else (data.get('@graph', [data]) if isinstance(data, dict) else [])
-            for it in items:
-                if not isinstance(it, dict): continue
-                t = it.get('@type', '')
-                if any(x in str(t) for x in ['NewsArticle', 'Article', 'BlogPosting']):
-                    if it.get('articleBody') and len(it['articleBody']) > len(json_ld_body):
-                        json_ld_body = it['articleBody']
-                    if not author_text and it.get('author'):
-                        a = it['author']
-                        a_name = a.get('name', '') if isinstance(a, dict) else (a[0].get('name', '') if isinstance(a, list) and isinstance(a[0], dict) else str(a))
-                        author_text = _clean_author_str(a_name)
-                    if not pub_date and it.get('datePublished'):
-                        pub_date = str(it['datePublished'])
-                    if it.get('dateModified'):
-                        result["updated_at"] = str(it['dateModified'])
-        except Exception:
-            pass
-
-    if author_text:
-        result["author"] = author_text
-    else:
-        result["author"] = result["source_name"] or "Ban Biên Tập"
-
-    if pub_date:
-        result["published_at"] = pub_date
-        result["published_time"] = pub_date
-
-    # Pre-cleaning: Remove scripts, styles, ads, social boxes, recommend/related widgets
-    for junk in soup.find_all(['script', 'style', 'noscript', 'nav', 'footer', 'header', 'iframe']):
-        junk.decompose()
-    for ad in soup.find_all(class_=lambda c: c and any(k in str(c).lower() for k in [
-        'ads', 'banner', 'comment', 'social', 'breadcrumb', 'box-author', 'qc',
-        'recommend', 'tin-lien-quan', 'relate', 'video-shorts', 'box-related',
-        'bottom-info', 'morenews', 'zone--highlight', 'sidebar',
-        'article__tag', '_tag', 'article-tag', 'detail__tag', 'box-tag', 'news-tag',
-        'topic-tag', 'keywords', 'tag-item', 'share', 'chia-se', 'chiase'
-    ])):
-        ad.decompose()
-
-    # Tầng 3 & 4: CSS Selectors & Domain-specific selectors
-    priority_selectors = [
-        "#maincontent", ".maincontent", "#main-detail-body",
-        ".detail-content", ".detail-body", ".content-detail",
-        "article.fck_detail", ".fck_detail",
-        ".article__body", ".article-body", ".article-content",
-        ".knc-content", ".singular-content", ".the-article-body",
-        ".post-content", ".entry-content", ".news-content",
-        "[data-role='content']"
-    ]
-    generic_selectors = ["article", "main"]
-
-    best_container = None
-    best_score = 0
-    extraction_method = "css_selector"
-
-    # Ưu tiên các selector thân bài cụ thể trước
-    for sel in priority_selectors:
-        for el in soup.select(sel):
-            p_tags = el.find_all('p')
-            fig_tags = el.find_all('figure')
-            valid_p = [p for p in p_tags if len(p.get_text().strip()) > 25 and not any(skip in p.get_text().lower() for skip in BOILERPLATE_SKIP_PHRASES)]
-            valid_fig = [f for f in fig_tags if f.find('img')]
-            score = len(valid_p) * 10 + len(valid_fig) * 8 + len(el.get_text().strip()) // 50
-            if score > best_score:
-                best_score = score
-                best_container = el
-                extraction_method = f"css_selector: {sel}"
-
-    # Nếu selector cụ thể chưa đủ tốt (score < 15), mới xét tới article hoặc main
-    if best_score < 15:
-        for sel in generic_selectors:
-            for el in soup.select(sel):
-                p_tags = el.find_all('p')
-                fig_tags = el.find_all('figure')
-                valid_p = [p for p in p_tags if len(p.get_text().strip()) > 25 and not any(skip in p.get_text().lower() for skip in BOILERPLATE_SKIP_PHRASES)]
-                valid_fig = [f for f in fig_tags if f.find('img')]
-                score = len(valid_p) * 10 + len(valid_fig) * 8 + len(el.get_text().strip()) // 50
-                if score > best_score:
-                    best_score = score
-                    best_container = el
-                    extraction_method = f"semantic: {sel}"
-
-    # Tầng 5: Heuristic density fallback nếu vẫn chưa tìm thấy container đạt chuẩn
-    if not best_container or best_score < 15:
-        max_density = 0
-        for el in soup.find_all(['div', 'section', 'article', 'main']):
-            if el.name == 'body': continue
-            p_list = [p for p in el.find_all('p') if len(p.get_text().strip()) > 25]
-            density = len(p_list) * 10 + len(el.get_text().strip()) // 100
-            if density > max_density:
-                max_density = density
-                best_container = el
-                extraction_method = "heuristic_density"
-
-    target = best_container if best_container else soup
-
-    # Trích xuất toàn bộ: p, h2-h4, blockquote, ul/ol/li, figure/img/figcaption
-    paragraphs = []
-    headings = []
-    images = []
-    html_parts = []
-    seen_texts = set()
-
-    # Đưa Sapo lên đầu nếu hợp lệ
-    if sapo_text and len(sapo_text) > 30 and not sapo_text.startswith('#'):
-        seen_texts.add(sapo_text.lower())
-        paragraphs.append(sapo_text)
-        html_parts.append(f'<p class="article-sapo font-semibold">{sapo_text}</p>')
-
-    for child in target.descendants:
-        if not hasattr(child, 'name') or not child.name:
-            continue
-        tag = child.name.lower()
-
-        if tag in ['h2', 'h3', 'h4']:
-            txt = _clean_str(child.get_text())
-            if txt and len(txt) > 5 and not txt.startswith('#') and txt.lower() not in seen_texts and not any(skip in txt.lower() for skip in BOILERPLATE_SKIP_PHRASES):
-                seen_texts.add(txt.lower())
-                headings.append(txt)
-                html_parts.append(f'<{tag}>{txt}</{tag}>')
-
-        elif tag == 'blockquote':
-            txt = _clean_str(child.get_text())
-            if txt and len(txt) > 15 and not txt.startswith('#') and txt.lower() not in seen_texts and not any(skip in txt.lower() for skip in BOILERPLATE_SKIP_PHRASES):
-                seen_texts.add(txt.lower())
-                paragraphs.append(txt)
-                html_parts.append(f'<blockquote>{txt}</blockquote>')
-
-        elif tag == 'p':
-            txt = _clean_str(child.get_text())
-            if len(txt) > 20 and not txt.startswith('#') and not (txt.count('#') > 0 and len(re.sub(r'#[\w\d\s_\-]+', '', txt).strip()) < 20) and not re.search(r'(chia\s*sẻ|chi\s*sẻ|share)', txt, re.IGNORECASE) and not any(skip in txt.lower() for skip in BOILERPLATE_SKIP_PHRASES):
-                if txt.lower() not in seen_texts:
-                    seen_texts.add(txt.lower())
-                    paragraphs.append(txt)
-                    html_parts.append(f'<p>{txt}</p>')
-
-        elif tag == 'figure' or (tag == 'div' and child.find('img') and (child.find('figcaption') or any(c in ' '.join(child.get('class', [])).lower() for c in ['caption', 'desc', 'photo']))):
-            img_el = child.find('img')
-            img_url = _resolve_best_img(img_el, canonical_url)
-            caption_el = child.find('figcaption') or child.find(class_=lambda c: c and any(k in str(c).lower() for k in ['caption', 'desc']))
-            caption_text = _clean_str(caption_el.get_text() if caption_el else (img_el.get('title') or img_el.get('alt') or ''))
-            alt_text = _clean_str(img_el.get('alt', '') if img_el else '')
-            if img_url:
-                images.append({
-                    "url": img_url,
-                    "caption": caption_text,
-                    "alt": alt_text
-                })
-                img_html = f'<figure><img src="{img_url}" alt="{alt_text}" />'
-                if caption_text:
-                    img_html += f'<figcaption>{caption_text}</figcaption>'
-                    if len(caption_text) > 25 and caption_text.lower() not in seen_texts and not any(skip in caption_text.lower() for skip in BOILERPLATE_SKIP_PHRASES):
-                        seen_texts.add(caption_text.lower())
-                        paragraphs.append(caption_text)
-                img_html += '</figure>'
-                html_parts.append(img_html)
-
-        elif tag in ['ul', 'ol']:
-            items = []
-            for li in child.find_all('li', recursive=False):
-                li_text = _clean_str(li.get_text())
-                if li_text and len(li_text) > 10 and li_text.lower() not in seen_texts and not any(skip in li_text.lower() for skip in BOILERPLATE_SKIP_PHRASES):
-                    seen_texts.add(li_text.lower())
-                    items.append(f'<li>{li_text}</li>')
-                    paragraphs.append(f"• {li_text}")
-            if items:
-                html_parts.append(f'<{tag}>{"".join(items)}</{tag}>')
-
-    # Nếu sau khi quét HTML vẫn có ít hơn 2 đoạn, nhưng JSON-LD có articleBody
-    if len(paragraphs) < 2 and json_ld_body and len(json_ld_body) > 100:
-        extraction_method = "schema_jsonld"
-        raw_paras = [_clean_str(p) for p in re.split(r'\n+|\r+', json_ld_body) if len(_clean_str(p)) > 25]
-        if raw_paras:
-            paragraphs = raw_paras
-            html_parts = [f'<p>{p}</p>' for p in paragraphs]
-
-    # Đánh giá content_status trung thực (Tuyệt đối không bịa đặt text giả)
-    content_text = "\n\n".join(paragraphs).strip()
-    content_html = "\n".join(html_parts).strip()
-    p_count = len(paragraphs)
-    c_len = len(content_text)
-
-    if p_count >= 3 or (p_count >= 2 and len(images) >= 1) or (len(images) >= 3 and p_count >= 1):
-        content_status = "full"
-        extraction_error = None
-    elif p_count >= 1 or c_len > 100:
-        content_status = "partial"
-        extraction_error = "Nội dung chỉ trích xuất được một phần bài viết hoặc phóng sự ảnh ngắn"
-    elif sapo_text:
-        content_status = "summary_only"
-        extraction_error = "Chỉ lấy được sapo hoặc tóm tắt RSS do không tìm thấy vùng thân bài chính thức"
-    else:
-        content_status = "failed"
-        extraction_error = "Không trích xuất được nội dung bài viết từ URL"
-
-    result.update({
-        "content_html": content_html,
-        "content_text": content_text,
-        "headings": headings,
-        "images": images,
-        "content_status": content_status,
-        "extraction_method": extraction_method,
-        "extraction_error": extraction_error,
-        "paragraph_count": p_count,
-        "content_length": c_len,
-        "paragraphs": paragraphs,
-        "total_paragraphs": p_count
-    })
-    return result
-
-@app.route('/api/article-detail', methods=['GET', 'POST', 'OPTIONS'])
-def api_article_detail():
-    if request.method == 'OPTIONS':
-        resp = make_response()
-        resp.headers.add("Access-Control-Allow-Origin", "*")
-        resp.headers.add("Access-Control-Allow-Headers", "Content-Type,Authorization")
-        resp.headers.add("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
-        return resp
-        
-    try:
-        if request.method == 'POST':
-            data = request.get_json(silent=True) or {}
-            url = data.get("url", "")
-            title = data.get("title", "")
-            description = data.get("description", "") or data.get("desc", "")
-        else:
-            url = request.args.get("url", "")
-            title = request.args.get("title", "")
-            description = request.args.get("desc", "") or request.args.get("description", "")
-            
-        result = trich_xuat_noi_dung_bai_bao(url, title=title, description=description)
-        response = jsonify(result)
-        response.headers.add("Access-Control-Allow-Origin", "*")
-        return response
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-@app.route('/api/tts/vieneu', methods=['POST', 'OPTIONS'])
-def api_tts_vieneu():
-    if request.method == 'OPTIONS':
-        resp = make_response()
-        resp.headers.add("Access-Control-Allow-Origin", "*")
-        resp.headers.add("Access-Control-Allow-Headers", "Content-Type,Authorization")
-        resp.headers.add("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
-        return resp
-    try:
-        data = request.get_json(silent=True) or {}
-        text = data.get("text", "")
-        voice = data.get("voice", "Mai Anh")
-        speed = float(data.get("speed", 1.0))
-        from vieneu_service import vieneu_manager
-        result = vieneu_manager.synthesize(text=text, voice=voice, speed=speed)
-        result.pop("wav_bytes", None)
-        response = jsonify(result)
-        response.headers.add("Access-Control-Allow-Origin", "*")
-        return response
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
-
-@app.route('/api/tts/voices', methods=['GET', 'OPTIONS'])
-def api_tts_voices():
-    if request.method == 'OPTIONS':
-        resp = make_response()
-        resp.headers.add("Access-Control-Allow-Origin", "*")
-        resp.headers.add("Access-Control-Allow-Headers", "Content-Type,Authorization")
-        resp.headers.add("Access-Control-Allow-Methods", "GET,OPTIONS")
-        return resp
-    try:
-        from vieneu_service import vieneu_manager
-        voices = vieneu_manager.get_voices()
-        response = jsonify({"success": True, "voices": voices})
-        response.headers.add("Access-Control-Allow-Origin", "*")
-        return response
-    except Exception as e:
-        return jsonify({"success": False, "error": str(e)}), 500
-
-@app.route('/api/calendar/cleanup-expired', methods=['GET', 'POST'])
-def api_calendar_cleanup_expired():
-    count, items = xoa_lich_dien_nuoc_qua_han()
-    return jsonify({
-        "status": "ok",
-        "deleted_count": count,
-        "deleted_items": items,
-        "message": f"Đã quét và xóa {count} sự kiện lịch điện nước quá hạn."
-    })
-
 @app.route('/')
 def home():
     return "Hệ thống AnX v7.1 (Token mới 09/2026 – Gemini 3.8 Flash – /tinhcn + /websitecn) đang hoạt động!"
 
-def ensure_clean_bot_description():
-    """Tự động dọn sạch mô tả spam rác tiếng Nga và khôi phục thông tin chính thức của Bot."""
-    if not TELEGRAM_BOT_TOKEN or "mock" in TELEGRAM_BOT_TOKEN:
-        return
-    try:
-        official_desc = (
-            "Hệ thống AnX — Quản lý tiền phòng, tính hóa đơn điện nước tự động, "
-            "cập nhật tin tức và dự báo thời tiết thời gian thực."
-        )
-        official_short_desc = "Bot Quản lý AnX — Tiền phòng, điện nước và tin tức"
-        requests.post(
-            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/setMyDescription",
-            json={"description": official_desc},
-            timeout=10
-        )
-        requests.post(
-            f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/setMyShortDescription",
-            json={"short_description": official_short_desc},
-            timeout=10
-        )
-        print("[Telegram Profile] ✓ Đã dọn sạch mô tả bot và khôi phục thông tin chính thức.")
-    except Exception as e:
-        print(f"[Telegram Profile] ⚠️ Không thể cập nhật mô tả bot: {e}")
-
 def run_telegram_polling():
     """Long Polling – dùng khi không có webhook."""
-    if not TELEGRAM_BOT_TOKEN or TELEGRAM_BOT_TOKEN == "mock_telegram_token_123456789:ABCDEF":
-        print("[Telegram Polling] Bỏ qua vì chưa có TELEGRAM_BOT_TOKEN.")
-        return
-    ensure_clean_bot_description()
     time.sleep(2)
     try:
         requests.post(
