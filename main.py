@@ -1091,34 +1091,59 @@ def lay_thoi_tiet_va_tin_tuc_hien_tai(include_news=True):
             f"?lat={lat}&lon={lon}&appid={OPENWEATHER_API_KEY}&units=metric&lang=vi", timeout=10)
         req_curr.encoding = 'utf-8'
         res_curr  = req_curr.json()
-        c_temp    = round(res_curr['main']['temp'], 1)
-        feels_like = round(res_curr['main']['feels_like'], 1)
-        humidity  = res_curr['main']['humidity']
-        c_desc    = res_curr['weather'][0]['description'].capitalize()
-        c_icon    = get_owm_icon(res_curr['weather'][0]['icon'])
 
-        req_fore = requests.get(
-            f"https://api.openweathermap.org/data/2.5/forecast"
-            f"?lat={lat}&lon={lon}&appid={OPENWEATHER_API_KEY}&units=metric&lang=vi", timeout=10)
-        req_fore.encoding = 'utf-8'
-        res_fore      = req_fore.json()
-        forecast_list = res_fore.get('list', [])
-        n_item  = forecast_list[0] if forecast_list else {}
-        n_temp  = round(n_item.get('main', {}).get('temp', c_temp), 1)
-        n_pop   = int(n_item.get('pop', 0) * 100)
-        n_desc  = n_item.get('weather', [{}])[0].get('description', c_desc).capitalize()
+        if 'main' in res_curr:
+            c_temp     = round(res_curr['main']['temp'], 1)
+            feels_like = round(res_curr['main']['feels_like'], 1)
+            humidity   = res_curr['main']['humidity']
+            c_desc     = res_curr['weather'][0]['description'].capitalize()
+            c_icon     = get_owm_icon(res_curr['weather'][0]['icon'])
 
-        req_aqi = requests.get(
-            f"https://api.openweathermap.org/data/2.5/air_pollution"
-            f"?lat={lat}&lon={lon}&appid={OPENWEATHER_API_KEY}", timeout=5)
-        res_aqi   = req_aqi.json()
-        aqi_level = res_aqi['list'][0]['main']['aqi']
-        pm25      = res_aqi['list'][0]['components'].get('pm2_5', 0)
+            req_fore = requests.get(
+                f"https://api.openweathermap.org/data/2.5/forecast"
+                f"?lat={lat}&lon={lon}&appid={OPENWEATHER_API_KEY}&units=metric&lang=vi", timeout=10)
+            req_fore.encoding = 'utf-8'
+            res_fore      = req_fore.json()
+            forecast_list = res_fore.get('list', [])
+            n_item  = forecast_list[0] if forecast_list else {}
+            n_temp  = round(n_item.get('main', {}).get('temp', c_temp), 1)
+            n_pop   = int(n_item.get('pop', 0) * 100)
+            n_desc  = n_item.get('weather', [{}])[0].get('description', c_desc).capitalize()
+
+            req_aqi = requests.get(
+                f"https://api.openweathermap.org/data/2.5/air_pollution"
+                f"?lat={lat}&lon={lon}&appid={OPENWEATHER_API_KEY}", timeout=5)
+            res_aqi   = req_aqi.json()
+            aqi_list  = res_aqi.get('list', [])
+            aqi_level = aqi_list[0]['main']['aqi'] if aqi_list else 1
+            pm25      = aqi_list[0]['components'].get('pm2_5', 0) if aqi_list else 0
+            rain_1h   = res_curr.get('rain', {}).get('1h', 0)
+        else:
+            # Fallback tự động sang Open-Meteo khi OWM lỗi 401/429
+            om = requests.get(
+                f"https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+                f"&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,rain"
+                f"&hourly=temperature_2m,precipitation_probability,weather_code&timezone=auto", timeout=10
+            ).json()
+            cur_om = om.get('current', {})
+            c_temp     = round(cur_om.get('temperature_2m', 20.0), 1)
+            feels_like = round(cur_om.get('apparent_temperature', c_temp), 1)
+            humidity   = int(cur_om.get('relative_humidity_2m', 75))
+            wcode      = int(cur_om.get('weather_code', 0))
+            c_desc     = "Trời quang" if wcode == 0 else ("Có mây" if wcode <= 3 else ("Sương mù" if wcode <= 48 else "Có mưa"))
+            c_icon     = "☀️" if wcode <= 3 else "🌧️"
+            hourly_om  = om.get('hourly', {})
+            h_temps    = hourly_om.get('temperature_2m', [c_temp])
+            h_pops     = hourly_om.get('precipitation_probability', [0])
+            n_temp     = round(h_temps[1] if len(h_temps) > 1 else c_temp, 1)
+            n_pop      = int(h_pops[1] if len(h_pops) > 1 else 0)
+            n_desc     = c_desc
+            aqi_level, pm25 = 1, 15.0
+            rain_1h    = cur_om.get('rain', 0)
 
         trang_thai = xac_dinh_trang_thai_thoi_tiet(c_temp, feels_like, c_desc, n_pop, humidity)
         ht = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7)))
 
-        rain_1h = res_curr.get('rain', {}).get('1h', 0)
         msg, img_url, img_caption, tu_khoa = format_weather(trang_thai, ht, ten_vi_tri, c_temp, feels_like, humidity, pm25, aqi_level, n_temp, n_pop, n_desc, ten_ngan, rain_1h)
 
         if not include_news:
