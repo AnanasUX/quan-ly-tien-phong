@@ -1759,7 +1759,35 @@ def xu_ly_telegram_update(data):
             if not dia_diem:
                 def xu_ly_tt_nhanh():
                     noi_dung, img_url, img_caption = lay_thoi_tiet_va_tin_tuc_hien_tai(include_news=False)
-                    gui_tin_nhan_telegram(chat_id, noi_dung, parse_mode="HTML")
+                    if noi_dung and not noi_dung.startswith("⚠️"):
+                        chat_str = str(chat_id)
+                        old_pin = pinned_weather_msgs.get(chat_str)
+                        if old_pin:
+                            try:
+                                requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/unpinChatMessage",
+                                              json={"chat_id": chat_id, "message_id": old_pin}, timeout=5)
+                                requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/deleteMessage",
+                                              json={"chat_id": chat_id, "message_id": old_pin}, timeout=5)
+                            except:
+                                pass
+                        try:
+                            res = requests.post(
+                                f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage",
+                                json={"chat_id": chat_id, "text": noi_dung, "parse_mode": "HTML",
+                                      "disable_web_page_preview": True, "disable_notification": True},
+                                timeout=5
+                            )
+                            if res.status_code == 200:
+                                new_msg_id = res.json()['result']['message_id']
+                                requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/pinChatMessage",
+                                              json={"chat_id": chat_id, "message_id": new_msg_id,
+                                                    "disable_notification": True}, timeout=5)
+                                pinned_weather_msgs[chat_str] = new_msg_id
+                                save_data()
+                        except:
+                            gui_tin_nhan_telegram(chat_id, noi_dung, parse_mode="HTML")
+                    else:
+                        gui_tin_nhan_telegram(chat_id, noi_dung, parse_mode="HTML")
                     if img_url:
                         gui_anh_telegram(chat_id, img_url, img_caption)
                 wait_ids = gui_tin_nhan_telegram(chat_id, "⏳ <i>Hệ thống đang xử lý, vui lòng chờ...</i>", parse_mode="HTML", disable_noti=True)
