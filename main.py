@@ -1404,7 +1404,7 @@ def job_tu_dong_day_tin():
         ht_time     = time.time()
         with json_lock: chats_to_send = list(active_auto_news_chats)
         valid_chats = [c for c in chats_to_send
-                       if ht_time - user_last_news_sent.get(str(c), 0) >= 3600]
+                       if ht_time - user_last_news_sent.get(str(c), 0) >= 1740]
         if not valid_chats:
             return
 
@@ -1493,7 +1493,7 @@ def job_thoi_tiet_hang_gio():
         pass
 
 scheduler = BackgroundScheduler()
-scheduler.add_job(func=job_tu_dong_day_tin,    trigger="cron", minute=30)
+scheduler.add_job(func=job_tu_dong_day_tin,    trigger="cron", minute="*/30")
 scheduler.add_job(func=job_thoi_tiet_hang_gio, trigger="cron", minute=0)
 scheduler.add_job(func=job_cap_nhat_docs_tin_tuc, trigger="cron", hour=0, minute=1)
 scheduler.start()
