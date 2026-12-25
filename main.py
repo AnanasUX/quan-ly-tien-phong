@@ -1755,7 +1755,7 @@ def xu_ly_telegram_update(data):
 
         # ── Thời tiết theo địa điểm ──
         if cmd.startswith("/thoitiet"):
-            dia_diem = text.replace("/thoitiet", "").strip()
+            dia_diem = re.sub(r'^/thoitiet(?:@\S+)?', '', text.strip(), flags=re.IGNORECASE).strip()
             if not dia_diem:
                 def xu_ly_tt_nhanh():
                     noi_dung, img_url, img_caption = lay_thoi_tiet_va_tin_tuc_hien_tai(include_news=False)
