@@ -232,13 +232,23 @@ def format_month_events_zalo(events: list) -> str:
     lines = ["📅 LỊCH SỰ KIỆN TRONG THÁNG:"]
     for ev in events:
         summary = ev.get("summary", "(Không tiêu đề)")
-        raw_date = (ev.get("start", {}).get("dateTime") or ev.get("start", {}).get("date") or "")[:10]
+        start_obj = ev.get("start", {})
+        end_obj = ev.get("end", {})
+        start_dt = start_obj.get("dateTime") or ""
+        end_dt = end_obj.get("dateTime") or ""
+        raw_date = (start_dt or start_obj.get("date") or "")[:10]
         if len(raw_date) == 10:
             y, m, d = raw_date.split("-")
             date_vn = f"{d}/{m}/{y}"
         else:
             date_vn = raw_date
-        lines.append(f"Sự kiện: {date_vn}; {summary}")
+        if len(start_dt) >= 16 and len(end_dt) >= 16:
+            time_range = f"{start_dt[11:16]} - {end_dt[11:16]} "
+        elif len(start_dt) >= 16:
+            time_range = f"{start_dt[11:16]} "
+        else:
+            time_range = "Cả ngày "
+        lines.append(f"Sự kiện: {time_range}{date_vn}; {summary}")
     return "\n".join(lines)
 
 
