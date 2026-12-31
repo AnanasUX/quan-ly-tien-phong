@@ -6,6 +6,7 @@ import threading
 import requests
 from flask import Flask, request, jsonify
 from dotenv import load_dotenv
+from apscheduler.schedulers.background import BackgroundScheduler
 
 load_dotenv()
 
@@ -382,7 +383,31 @@ def broadcast_dual():
     })
 
 
+def job_dual_weather():
+    """Gửi đồng thời thời tiết mỗi 1 tiếng tới cả Telegram và Zalo giống hệt nhau."""
+    msg = get_quick_weather_text()
+    if ADMIN_TG_ID:
+        send_telegram_message(ADMIN_TG_ID, msg, parse_mode="HTML")
+    if DEFAULT_ZALO_CHAT_ID:
+        send_zalo_api("sendMessage", {"chat_id": DEFAULT_ZALO_CHAT_ID, "text": msg})
+
+
+def job_dual_news():
+    """Gửi đồng thời 5 tin tức mới nhất mỗi 30 phút tới cả Telegram và Zalo giống hệt nhau."""
+    msg = get_quick_news_text()
+    if ADMIN_TG_ID:
+        send_telegram_message(ADMIN_TG_ID, msg, parse_mode="HTML")
+    if DEFAULT_ZALO_CHAT_ID:
+        send_zalo_api("sendMessage", {"chat_id": DEFAULT_ZALO_CHAT_ID, "text": msg})
+
+
 if __name__ == "__main__":
+    scheduler = BackgroundScheduler(timezone="Asia/Ho_Chi_Minh")
+    scheduler.add_job(func=job_dual_weather, trigger="cron", minute=0)
+    scheduler.add_job(func=job_dual_news, trigger="cron", minute="*/30")
+    scheduler.start()
+    logger.info("Đã bật lịch tự động 2 kênh: Thời tiết (1h/lần) & Tin tức (30p/lần).")
+
     if os.environ.get("ENABLE_TG_POLLING", "false").lower() == "true":
         threading.Thread(target=telegram_polling_loop, daemon=True).start()
     else:
