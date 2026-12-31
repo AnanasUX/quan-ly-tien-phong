@@ -18,6 +18,9 @@ ZALO_BOT_TOKEN = os.environ.get("ZALO_BOT_TOKEN", "").strip()
 ADMIN_TG_ID = str(os.environ.get("ADMIN_TG_ID", "")).strip()
 DEFAULT_ZALO_CHAT_ID = os.environ.get("DEFAULT_ZALO_CHAT_ID", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
+OPENAI_BASE_URL = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").strip().rstrip("/")
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o-mini").strip()
 PORT = int(os.environ.get("PORT", "5050"))
 
 CONTACTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "contacts.json")
@@ -139,26 +142,49 @@ def get_telegram_file_url(file_id: str) -> str:
 # 4. XỬ LÝ LỆNH TELEGRAM -> ZALO
 # =====================================================================
 def ask_gemini_ai(user_text: str) -> str:
-    if not GEMINI_API_KEY:
-        return ""
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
-    payload = {
-        "contents": [{
-            "parts": [{
-                "text": (
-                    "Bạn là trợ lý AI Anx thân thiện, trả lời ngắn gọn, rõ ràng bằng tiếng Việt.\n"
-                    f"Câu hỏi của người dùng: {user_text}"
-                )
+    # 1. Nếu có GEMINI_API_KEY chuẩn (không phải sk-)
+    if GEMINI_API_KEY and not GEMINI_API_KEY.startswith("sk-"):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+        payload = {
+            "contents": [{
+                "parts": [{
+                    "text": (
+                        "Bạn là trợ lý AI Anx thân thiện, trả lời ngắn gọn, rõ ràng bằng tiếng Việt.\n"
+                        f"Câu hỏi của người dùng: {user_text}"
+                    )
+                }]
             }]
-        }]
-    }
-    try:
-        resp = request_with_retry("POST", url, json=payload, timeout=15)
-        data = resp.json()
-        return data["candidates"][0]["content"]["parts"][0]["text"].strip()
-    except Exception as e:
-        logger.error(f"Lỗi gọi Gemini AI: {e}")
-        return ""
+        }
+        try:
+            resp = request_with_retry("POST", url, json=payload, timeout=15)
+            data = resp.json()
+            return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        except Exception as e:
+            logger.error(f"Lỗi gọi Gemini AI: {e}")
+
+    # 2. Hỗ trợ OPENAI_API_KEY (hoặc key dạng sk-...)
+    sk_key = OPENAI_API_KEY or (GEMINI_API_KEY if GEMINI_API_KEY.startswith("sk-") else "")
+    if sk_key:
+        try:
+            resp = request_with_retry(
+                "POST",
+                f"{OPENAI_BASE_URL}/chat/completions",
+                headers={"Authorization": f"Bearer {sk_key}", "Content-Type": "application/json"},
+                json={
+                    "model": OPENAI_MODEL,
+                    "messages": [
+                        {"role": "system", "content": "Bạn là trợ lý AI Anx thân thiện, trả lời ngắn gọn, rõ ràng bằng tiếng Việt."},
+                        {"role": "user", "content": user_text}
+                    ]
+                },
+                timeout=15
+            )
+            data = resp.json()
+            return data["choices"][0]["message"]["content"].strip()
+        except Exception as e:
+            logger.error(f"Lỗi gọi OpenAI-compatible AI: {e}")
+
+    return ""
 
 
 def handle_telegram_message(msg: dict) -> None:
@@ -167,7 +193,7 @@ def handle_telegram_message(msg: dict) -> None:
     text = (msg.get("text") or msg.get("caption") or "").strip()
 
     if not text.startswith("/"):
-        if text and GEMINI_API_KEY and (not ADMIN_TG_ID or from_id == ADMIN_TG_ID):
+        if text and (GEMINI_API_KEY or OPENAI_API_KEY) and (not ADMIN_TG_ID or from_id == ADMIN_TG_ID):
             ai_reply = ask_gemini_ai(text)
             if ai_reply:
                 send_telegram_message(chat_id, f"🤖 {ai_reply}", parse_mode="HTML")
@@ -428,9 +454,9 @@ def zalo_webhook():
     msg_text = (data.get("message", {}).get("text") or data.get("text") or "").strip()
     zalo_msg_id = data.get("message", {}).get("message_id") or data.get("message_id") or ""
 
-    # Nếu tin nhắn không bắt đầu bằng '/': ưu tiên trả lời bằng Gemini AI nếu đã cấu hình GEMINI_API_KEY
+    # Nếu tin nhắn không bắt đầu bằng '/': ưu tiên trả lời bằng AI nếu đã cấu hình GEMINI_API_KEY hoặc OPENAI_API_KEY
     if sender_id != "Unknown" and msg_text and not msg_text.startswith("/"):
-        if GEMINI_API_KEY:
+        if GEMINI_API_KEY or OPENAI_API_KEY:
             ai_reply = ask_gemini_ai(msg_text)
             if ai_reply:
                 send_zalo_api("sendMessage", {"chat_id": sender_id, "text": f"🤖 {ai_reply}"})
