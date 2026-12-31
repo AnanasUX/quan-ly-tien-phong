@@ -440,11 +440,29 @@ def broadcast_dual():
     })
 
 
+last_tg_pin_id = None
+
+
 def job_dual_weather():
-    """Gửi đồng thời thời tiết mỗi 1 tiếng tới cả Telegram và Zalo giống hệt nhau."""
+    """Gửi đồng thời thời tiết mỗi 1 tiếng tới cả Telegram (kèm ghim) và Zalo giống hệt nhau."""
+    global last_tg_pin_id
     msg = get_quick_weather_text()
-    if ADMIN_TG_ID:
-        send_telegram_message(ADMIN_TG_ID, msg, parse_mode="HTML")
+    if ADMIN_TG_ID and TELEGRAM_BOT_TOKEN:
+        if last_tg_pin_id:
+            try:
+                requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/unpinChatMessage",
+                              json={"chat_id": ADMIN_TG_ID, "message_id": last_tg_pin_id}, timeout=5)
+            except Exception:
+                pass
+        tg_res = send_telegram_message(ADMIN_TG_ID, msg, parse_mode="HTML")
+        if tg_res.get("ok") and tg_res.get("result", {}).get("message_id"):
+            new_id = tg_res["result"]["message_id"]
+            try:
+                requests.post(f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/pinChatMessage",
+                              json={"chat_id": ADMIN_TG_ID, "message_id": new_id, "disable_notification": True}, timeout=5)
+                last_tg_pin_id = new_id
+            except Exception:
+                pass
     if DEFAULT_ZALO_CHAT_ID:
         send_zalo_api("sendMessage", {"chat_id": DEFAULT_ZALO_CHAT_ID, "text": msg})
 
