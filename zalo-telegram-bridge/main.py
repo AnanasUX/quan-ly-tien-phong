@@ -23,7 +23,13 @@ OPENAI_BASE_URL = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1")
 OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-6.2-sol").strip()
 CALENDAR_ID = os.environ.get("CALENDAR_ID", "mrkun28@gmail.com").strip()
 GOOGLE_CREDENTIALS_JSON = os.environ.get("GOOGLE_CREDENTIALS_JSON", "").strip()
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "https://quan-ly-tien-phong-1.onrender.com").strip().rstrip("/")
 PORT = int(os.environ.get("PORT", "5050"))
+
+TOKENS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "google_tokens.json")
+tokens_lock = threading.Lock()
 
 CONTACTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "contacts.json")
 contacts_lock = threading.Lock()
@@ -144,6 +150,96 @@ def get_telegram_file_url(file_id: str) -> str:
 # 4. XỬ LÝ LỆNH TELEGRAM -> ZALO
 # =====================================================================
 chat_histories = {}
+
+
+def load_user_tokens() -> dict:
+    with tokens_lock:
+        if os.path.exists(TOKENS_FILE):
+            try:
+                with open(TOKENS_FILE, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                pass
+        return {}
+
+
+def save_user_token(zalo_id: str, token_data: dict) -> None:
+    with tokens_lock:
+        data = {}
+        if os.path.exists(TOKENS_FILE):
+            try:
+                with open(TOKENS_FILE, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+            except Exception:
+                pass
+        data[str(zalo_id)] = token_data
+        with open(TOKENS_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+
+
+def get_user_month_events(zalo_id: str) -> tuple[bool, list]:
+    """Trả về (đã_đăng_nhập, danh_sách_sự_kiện_trong_tháng)."""
+    tokens = load_user_tokens()
+    tok = tokens.get(str(zalo_id))
+    if not tok:
+        return False, []
+    access_token = tok.get("access_token")
+    refresh_token = tok.get("refresh_token")
+
+    import datetime
+    now_vn = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7)))
+    start_month = now_vn.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    if now_vn.month == 12:
+        end_month = start_month.replace(year=now_vn.year + 1, month=1)
+    else:
+        end_month = start_month.replace(month=now_vn.month + 1)
+
+    def _fetch(at: str):
+        return requests.get(
+            "https://www.googleapis.com/calendar/v3/calendars/primary/events",
+            headers={"Authorization": f"Bearer {at}"},
+            params={
+                "timeMin": start_month.isoformat(),
+                "timeMax": end_month.isoformat(),
+                "singleEvents": "true",
+                "orderBy": "startTime"
+            },
+            timeout=10
+        )
+
+    res = _fetch(access_token)
+    if res.status_code == 401 and refresh_token and GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET:
+        ref_res = requests.post("https://oauth2.googleapis.com/token", data={
+            "client_id": GOOGLE_CLIENT_ID,
+            "client_secret": GOOGLE_CLIENT_SECRET,
+            "refresh_token": refresh_token,
+            "grant_type": "refresh_token"
+        }, timeout=10).json()
+        if ref_res.get("access_token"):
+            access_token = ref_res["access_token"]
+            tok["access_token"] = access_token
+            save_user_token(zalo_id, tok)
+            res = _fetch(access_token)
+
+    if res.status_code == 200:
+        return True, res.json().get("items", [])
+    return True, []
+
+
+def format_month_events_zalo(events: list) -> str:
+    if not events:
+        return "Chưa có sự kiện gì trong tháng"
+    lines = ["📅 LỊCH SỰ KIỆN TRONG THÁNG:"]
+    for ev in events:
+        summary = ev.get("summary", "(Không tiêu đề)")
+        raw_date = (ev.get("start", {}).get("dateTime") or ev.get("start", {}).get("date") or "")[:10]
+        if len(raw_date) == 10:
+            y, m, d = raw_date.split("-")
+            date_vn = f"{d}/{m}/{y}"
+        else:
+            date_vn = raw_date
+        lines.append(f"Sự kiện: {date_vn}; {summary}")
+    return "\n".join(lines)
 
 
 def get_google_calendar_service():
@@ -434,6 +530,50 @@ def telegram_polling_loop() -> None:
 # =====================================================================
 # 5. FLASK WEBHOOK (ZALO -> TELEGRAM) & API PHÁT 2 ĐƯỜNG SONG SONG
 # =====================================================================
+@app.route("/auth/google", methods=["GET"])
+def auth_google():
+    zalo_id = request.args.get("zalo_id", "").strip()
+    if not GOOGLE_CLIENT_ID:
+        return "<h3>⚠️ Chưa cấu hình GOOGLE_CLIENT_ID trên Render.</h3>", 500
+    import urllib.parse
+    redirect_uri = f"{PUBLIC_BASE_URL}/auth/google/callback"
+    params = urllib.parse.urlencode({
+        "client_id": GOOGLE_CLIENT_ID,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "https://www.googleapis.com/auth/calendar.readonly",
+        "access_type": "offline",
+        "prompt": "consent",
+        "state": zalo_id
+    })
+    from flask import redirect
+    return redirect(f"https://accounts.google.com/o/oauth2/v2/auth?{params}")
+
+
+@app.route("/auth/google/callback", methods=["GET"])
+def auth_google_callback():
+    code = request.args.get("code", "")
+    zalo_id = request.args.get("state", "").strip()
+    if not code:
+        return "<h3>❌ Đăng nhập thất bại hoặc bị hủy.</h3>", 400
+    redirect_uri = f"{PUBLIC_BASE_URL}/auth/google/callback"
+    tok_res = requests.post("https://oauth2.googleapis.com/token", data={
+        "code": code,
+        "client_id": GOOGLE_CLIENT_ID,
+        "client_secret": GOOGLE_CLIENT_SECRET,
+        "redirect_uri": redirect_uri,
+        "grant_type": "authorization_code"
+    }, timeout=15).json()
+    if not tok_res.get("access_token"):
+        return f"<h3>❌ Lỗi lấy token Google: {tok_res}</h3>", 400
+    if zalo_id:
+        save_user_token(zalo_id, tok_res)
+        _, month_events = get_user_month_events(zalo_id)
+        msg = "✅ Đăng nhập Google Calendar thành công!\n\n" + format_month_events_zalo(month_events)
+        send_zalo_api("sendMessage", {"chat_id": zalo_id, "text": msg})
+    return "<h2>✅ Đăng nhập thành công! Bạn có thể đóng trang này và quay lại Zalo.</h2>"
+
+
 @app.route("/health", methods=["GET"])
 def health():
     return jsonify({"status": "ok", "service": "zalo-telegram-bridge"})
@@ -623,8 +763,15 @@ def zalo_webhook():
                 "• /websitecn : Mở giao diện Web thời tiết & tin tức"
             )
         elif z_cmd == "/lich":
-            evs = get_upcoming_calendar_events(days=3)
-            auto_reply = format_calendar_text(evs, "📅 LỊCH SỰ KIỆN SẮP TỚI (3 NGÀY)")
+            logged_in, month_events = get_user_month_events(sender_id)
+            if not logged_in:
+                login_url = f"{PUBLIC_BASE_URL}/auth/google?zalo_id={sender_id}"
+                auto_reply = (
+                    "🔐 Bạn chưa kết nối Google Calendar.\n"
+                    f"👉 Bấm vào link để Đăng nhập:\n{login_url}"
+                )
+            else:
+                auto_reply = format_month_events_zalo(month_events)
         elif z_cmd in ("/thoitiet", "/thoitiethientai"):
             auto_reply = get_quick_weather_text()
         elif z_cmd == "/tintuc":
