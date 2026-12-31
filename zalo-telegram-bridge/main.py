@@ -174,7 +174,11 @@ def ask_gemini_ai(user_text: str) -> str:
             resp = request_with_retry(
                 "POST",
                 f"{OPENAI_BASE_URL}/chat/completions",
-                headers={"Authorization": f"Bearer {sk_key}", "Content-Type": "application/json"},
+                headers={
+                    "Authorization": f"Bearer {sk_key}",
+                    "Content-Type": "application/json",
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+                },
                 json={
                     "model": OPENAI_MODEL,
                     "messages": [
@@ -182,7 +186,7 @@ def ask_gemini_ai(user_text: str) -> str:
                         {"role": "user", "content": user_text}
                     ]
                 },
-                timeout=15
+                timeout=20
             )
             if resp.status_code == 200:
                 data = resp.json()
@@ -190,8 +194,12 @@ def ask_gemini_ai(user_text: str) -> str:
                 if text:
                     return text
             logger.warning(f"OpenAI/Codex trả về {resp.status_code}: {resp.text[:150]}")
+            if ADMIN_TG_ID:
+                send_telegram_message(ADMIN_TG_ID, f"⚠️ Codex AI lỗi HTTP {resp.status_code}: <code>{resp.text[:120]}</code>")
         except Exception as e:
             logger.error(f"Lỗi gọi OpenAI/Codex AI: {e}")
+            if ADMIN_TG_ID:
+                send_telegram_message(ADMIN_TG_ID, f"⚠️ Lỗi kết nối Codex AI: <code>{str(e)[:120]}</code>")
 
     # 3. Fallback lịch sự nếu cả 2 API AI đều lỗi, không bao giờ im lặng
     return "Tôi đã nhận được tin nhắn của bạn! Hiện kết nối AI đang tạm bận, bạn có thể gõ /thoitiet, /tintuc hoặc /start để sử dụng ngay nhé."
