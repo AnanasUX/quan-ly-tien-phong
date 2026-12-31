@@ -275,8 +275,19 @@ def zalo_webhook():
     data = request.get_json(silent=True) or {}
     logger.info(f"Nhận Zalo Webhook: {data}")
 
-    sender_id = data.get("sender", {}).get("id") or data.get("user_id") or "Unknown"
-    sender_name = data.get("sender", {}).get("name") or "Khách Zalo"
+    sender_id = (
+        data.get("message", {}).get("chat", {}).get("id")
+        or data.get("message", {}).get("from", {}).get("id")
+        or data.get("sender", {}).get("id")
+        or data.get("user_id")
+        or "Unknown"
+    )
+    sender_name = (
+        data.get("message", {}).get("from", {}).get("display_name")
+        or data.get("message", {}).get("from", {}).get("name")
+        or data.get("sender", {}).get("name")
+        or "Khách Zalo"
+    )
     msg_text = data.get("message", {}).get("text") or data.get("text") or ""
 
     if ADMIN_TG_ID and msg_text:
@@ -320,6 +331,9 @@ def broadcast_dual():
 
 
 if __name__ == "__main__":
-    threading.Thread(target=telegram_polling_loop, daemon=True).start()
+    if os.environ.get("ENABLE_TG_POLLING", "false").lower() == "true":
+        threading.Thread(target=telegram_polling_loop, daemon=True).start()
+    else:
+        logger.info("Tắt Telegram Polling trên Bridge (ENABLE_TG_POLLING=false) để tránh 409 Conflict với bot chính.")
     logger.info(f"Khởi chạy Zalo-Telegram Bridge trên cổng {PORT}...")
     app.run(host="0.0.0.0", port=PORT, debug=False)
