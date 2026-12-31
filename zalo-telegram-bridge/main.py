@@ -376,12 +376,17 @@ def zalo_webhook():
         auto_reply = None
         if z_cmd == "/start":
             auto_reply = (
-                "🤖 Xin chào! Tôi là Bot Hỗ Trợ Anx.\n"
-                "Các lệnh hỗ trợ:\n"
-                "• /thoitiet : Xem thời tiết hiện tại\n"
-                "• /tintuc : Xem 5 tin tức mới nhất"
+                "🤖 HỆ THỐNG ANX - QUẢN LÝ TIỀN PHÒNG & THÔNG TIN\n"
+                "━━━━━━━━━━━━━━━━━━━━━━━\n"
+                "Danh sách lệnh hỗ trợ:\n"
+                "• /thoitiet : Thời tiết hiện tại\n"
+                "• /thoitiethientai : Thời tiết & cảnh báo\n"
+                "• /tintuc : 5 tin tức mới nhất kèm ảnh\n"
+                "• /tinhcn sdcu;sdm;sncu;snm;sk : Tính nhanh điện nước\n"
+                "• /shopee : Kho mã giảm giá Shopee hôm nay\n"
+                "• /websitecn : Mở giao diện Web thời tiết & tin tức"
             )
-        elif z_cmd == "/thoitiet":
+        elif z_cmd in ("/thoitiet", "/thoitiethientai"):
             auto_reply = get_quick_weather_text()
         elif z_cmd == "/tintuc":
             z_res = send_zalo_news_cards(sender_id)
@@ -391,6 +396,46 @@ def zalo_webhook():
                     f"⚠️ <b>Lỗi gửi tin tức sang Zalo:</b>\n<code>{json.dumps(z_res, ensure_ascii=False)}</code>"
                 )
             auto_reply = None
+        elif z_cmd == "/shopee":
+            import datetime
+            ngay = datetime.date.today().strftime('%d/%m/%Y')
+            auto_reply = (
+                f"🛍️ KHO MÃ SHOPEE HÔM NAY ({ngay})\n"
+                f"━━━━━━━━━━━━━━━━━━━━━\n"
+                f"• 🎟️ Kho Tổng Hợp Mã Giảm Giá: https://shopee.vn/m/ma-giam-gia\n"
+                f"• ⚡ Săn Voucher Khung Giờ Hot: https://shopee.vn/m/voucher-hot\n"
+                f"• 🚚 Mã Freeship Extra: https://shopee.vn/m/mien-phi-van-chuyen"
+            )
+        elif z_cmd == "/websitecn":
+            auto_reply = (
+                "🌐 GIAO DIỆN WEB THỜI TIẾT & TIN TỨC ANX\n"
+                "• Trang chủ: https://anx.io.vn/\n"
+                "• Tụng Kinh Online: https://anx.io.vn/tung-kinh/"
+            )
+        elif z_cmd == "/tinhcn":
+            arg = msg_text[len("/tinhcn"):].strip()
+            parts = [p.strip() for p in arg.split(";") if p.strip()]
+            if len(parts) < 4:
+                auto_reply = "⚠️ Cú pháp: /tinhcn sdcu;sdm;sncu;snm;sk\nVí dụ: /tinhcn 1200;1300;40;45;100000"
+            else:
+                try:
+                    sdcu, sdm, sncu, snm = int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3])
+                    sk = int(parts[4]) if len(parts) > 4 else 0
+                    so_dien = max(0, sdm - sdcu)
+                    so_nuoc = max(0, snm - sncu)
+                    tien_dien = so_dien * 3800
+                    tien_nuoc = so_nuoc * 25000
+                    tong = tien_dien + tien_nuoc + sk
+                    auto_reply = (
+                        f"⚡ KẾT QUẢ TÍNH NHANH ĐIỆN NƯỚC\n"
+                        f"━━━━━━━━━━━━━━━━━━━━━━━\n"
+                        f"• Điện: {sdcu} → {sdm} ({so_dien} số) = {tien_dien:,}đ\n"
+                        f"• Nước: {sncu} → {snm} ({so_nuoc} khối) = {tien_nuoc:,}đ\n"
+                        f"• Phí khác: {sk:,}đ\n"
+                        f"💰 TỔNG CỘNG: {tong:,}đ"
+                    )
+                except ValueError:
+                    auto_reply = "⚠️ Vui lòng nhập các số nguyên hợp lệ cách nhau bằng dấu chấm phẩy (;)."
 
         if auto_reply:
             z_res = send_zalo_api("sendMessage", {"chat_id": sender_id, "text": auto_reply})
