@@ -20,7 +20,9 @@ DEFAULT_ZALO_CHAT_ID = os.environ.get("DEFAULT_ZALO_CHAT_ID", "").strip()
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
 OPENAI_BASE_URL = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").strip().rstrip("/")
-OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-4o-mini").strip()
+OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "gpt-6.2-sol").strip()
+CALENDAR_ID = os.environ.get("CALENDAR_ID", "mrkun28@gmail.com").strip()
+GOOGLE_CREDENTIALS_JSON = os.environ.get("GOOGLE_CREDENTIALS_JSON", "").strip()
 PORT = int(os.environ.get("PORT", "5050"))
 
 CONTACTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "contacts.json")
@@ -144,6 +146,57 @@ def get_telegram_file_url(file_id: str) -> str:
 chat_histories = {}
 
 
+def get_google_calendar_service():
+    try:
+        from google.oauth2.service_account import Credentials
+        from googleapiclient.discovery import build
+        scopes = ["https://www.googleapis.com/auth/calendar.readonly"]
+        if GOOGLE_CREDENTIALS_JSON:
+            info = json.loads(GOOGLE_CREDENTIALS_JSON)
+            creds = Credentials.from_service_account_info(info, scopes=scopes)
+            return build("calendar", "v3", credentials=creds)
+        cred_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "credentials.json")
+        if os.path.exists(cred_path):
+            creds = Credentials.from_service_account_file(cred_path, scopes=scopes)
+            return build("calendar", "v3", credentials=creds)
+    except Exception as e:
+        logger.warning(f"Không khởi tạo được Google Calendar: {e}")
+    return None
+
+
+def get_upcoming_calendar_events(days: int = 2) -> list:
+    service = get_google_calendar_service()
+    if not service or not CALENDAR_ID:
+        return []
+    import datetime
+    now_vn = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7)))
+    time_min = now_vn.isoformat()
+    time_max = (now_vn + datetime.timedelta(days=days)).isoformat()
+    try:
+        res = service.events().list(
+            calendarId=CALENDAR_ID,
+            timeMin=time_min,
+            timeMax=time_max,
+            singleEvents=True,
+            orderBy="startTime"
+        ).execute()
+        return res.get("items", [])
+    except Exception as e:
+        logger.warning(f"Lỗi đọc Google Calendar: {e}")
+        return []
+
+
+def format_calendar_text(events: list, title: str = "📅 LỊCH SỰ KIỆN SẮP TỚI") -> str:
+    if not events:
+        return f"{title}\n• Không có sự kiện nào sắp tới (hoặc chưa cấu hình GOOGLE_CREDENTIALS_JSON)."
+    lines = [title, "━━━━━━━━━━━━━━━━━━━━━"]
+    for ev in events[:10]:
+        summary = ev.get("summary", "(Không tiêu đề)")
+        start = ev.get("start", {}).get("dateTime") or ev.get("start", {}).get("date") or ""
+        lines.append(f"• {start[:16].replace('T', ' ')} — {summary}")
+    return "\n".join(lines)
+
+
 def get_live_gold_context() -> str:
     try:
         res = requests.get("https://anx.io.vn/data/gold.json", timeout=5)
@@ -167,7 +220,11 @@ def ask_gemini_ai(user_text: str, user_id: str = "default") -> str:
     extra_ctx = ""
     lower_txt = user_text.lower()
     if any(k in lower_txt for k in ("vàng", "sjc", "phú quý", "nhẫn tròn", "giá vàng")):
-        extra_ctx = "\n" + get_live_gold_context()
+        extra_ctx += "\n" + get_live_gold_context()
+    if any(k in lower_txt for k in ("lịch", "sự kiện", "hôm nay", "ngày mai", "nhắc", "calendar")):
+        evs = get_upcoming_calendar_events(days=3)
+        if evs:
+            extra_ctx += "\n" + format_calendar_text(evs, "Sự kiện Google Calendar thực tế của người dùng:")
 
     system_instruction = (
         f"{time_ctx}\n"
@@ -562,8 +619,12 @@ def zalo_webhook():
                 "• /tintuc : 5 tin tức mới nhất kèm ảnh\n"
                 "• /tinhcn : Tính nhanh điện nước (gõ /tinhcn để xem hướng dẫn)\n"
                 "• /shopee : Kho mã giảm giá Shopee hôm nay\n"
+                "• /lich : Xem sự kiện Google Calendar sắp tới\n"
                 "• /websitecn : Mở giao diện Web thời tiết & tin tức"
             )
+        elif z_cmd == "/lich":
+            evs = get_upcoming_calendar_events(days=3)
+            auto_reply = format_calendar_text(evs, "📅 LỊCH SỰ KIỆN SẮP TỚI (3 NGÀY)")
         elif z_cmd in ("/thoitiet", "/thoitiethientai"):
             auto_reply = get_quick_weather_text()
         elif z_cmd == "/tintuc":
@@ -722,10 +783,29 @@ def job_dual_news():
         send_zalo_news_cards(DEFAULT_ZALO_CHAT_ID)
 
 
+def job_calendar_reminder():
+    """Nhắc lịch tự động lúc 08:00 sáng cho các sự kiện diễn ra vào ngày mai (trước 1 ngày)."""
+    import datetime
+    tomorrow = (datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7))) + datetime.timedelta(days=1)).strftime("%Y-%m-%d")
+    events = get_upcoming_calendar_events(days=2)
+    tomorrow_events = [
+        ev for ev in events
+        if (ev.get("start", {}).get("dateTime") or ev.get("start", {}).get("date") or "").startswith(tomorrow)
+    ]
+    if not tomorrow_events:
+        return
+    msg = format_calendar_text(tomorrow_events, f"⏰ NHẮC LỊCH SỰ KIỆN NGÀY MAI ({tomorrow})")
+    if ADMIN_TG_ID:
+        send_telegram_message(ADMIN_TG_ID, msg, parse_mode="HTML")
+    if DEFAULT_ZALO_CHAT_ID:
+        send_zalo_api("sendMessage", {"chat_id": DEFAULT_ZALO_CHAT_ID, "text": msg})
+
+
 if __name__ == "__main__":
     scheduler = BackgroundScheduler(timezone="Asia/Ho_Chi_Minh")
     scheduler.add_job(func=job_dual_weather, trigger="cron", minute=0)
     scheduler.add_job(func=job_dual_news, trigger="cron", minute="*/30")
+    scheduler.add_job(func=job_calendar_reminder, trigger="cron", hour=8, minute=0)
     scheduler.start()
     logger.info("Đã bật lịch tự động 2 kênh: Thời tiết (1h/lần) & Tin tức (30p/lần).")
 
