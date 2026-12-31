@@ -289,18 +289,27 @@ def get_quick_weather_text() -> str:
 
 
 def get_quick_news_text() -> str:
-    try:
-        import xml.etree.ElementTree as ET
-        res = requests.get("https://vnexpress.net/rss/tin-moi-nhat.rss", timeout=8)
-        root = ET.fromstring(res.content)
-        lines = ["📰 5 TIN TỨC MỚI NHẤT:"]
-        for i, item in enumerate(root.findall(".//item")[:5], 1):
-            title = (item.findtext("title") or "").strip()
-            link = (item.findtext("link") or "").strip()
-            lines.append(f"{i}. {title}\n🔗 {link}")
-        return "\n\n".join(lines)
-    except Exception as e:
-        return f"⚠️ Không lấy được tin tức lúc này: {e}"
+    import xml.etree.ElementTree as ET
+    rss_urls = [
+        "https://vnexpress.net/rss/tin-moi-nhat.rss",
+        "https://tuoitre.vn/rss/tin-moi-nhat.rss"
+    ]
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    for url in rss_urls:
+        try:
+            res = requests.get(url, headers=headers, timeout=8)
+            if res.status_code == 200 and b"<rss" in res.content[:500].lower():
+                root = ET.fromstring(res.content)
+                lines = ["📰 5 TIN TỨC MỚI NHẤT:"]
+                for i, item in enumerate(root.findall(".//item")[:5], 1):
+                    title = (item.findtext("title") or "").strip()
+                    link = (item.findtext("link") or "").strip()
+                    lines.append(f"{i}. {title}\n🔗 {link}")
+                if len(lines) > 1:
+                    return "\n\n".join(lines)
+        except Exception:
+            continue
+    return "⚠️ Tạm thời không lấy được tin tức RSS lúc này."
 
 
 @app.route("/zalo-webhook", methods=["POST"])
