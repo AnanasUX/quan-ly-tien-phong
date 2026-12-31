@@ -109,7 +109,10 @@ def send_zalo_api(endpoint: str, payload: dict) -> dict:
     """
     if not ZALO_BOT_TOKEN:
         return {"ok": False, "error": "Thiếu ZALO_BOT_TOKEN trong .env"}
-    url = f"https://bot-api.zaloplatforms.com/bot{ZALO_BOT_TOKEN}/{endpoint}"
+    clean_token = ZALO_BOT_TOKEN.strip()
+    if clean_token.startswith("bot"):
+        clean_token = clean_token[3:]
+    url = f"https://bot-api.zaloplatforms.com/bot{clean_token}/{endpoint}"
     try:
         resp = request_with_retry("POST", url, json=payload)
         data = resp.json()
