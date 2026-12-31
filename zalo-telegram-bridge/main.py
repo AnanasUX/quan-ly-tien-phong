@@ -940,6 +940,49 @@ def job_dual_news():
         send_zalo_news_cards(DEFAULT_ZALO_CHAT_ID)
 
 
+known_calendar_events = {}
+reminded_calendar_events = set()
+
+
+def job_oauth_calendar_watcher():
+    """Quét mỗi 5 phút: báo ngay nếu người dùng mới thêm sự kiện, và nhắc trước 1-2 tiếng."""
+    import datetime
+    now_vn = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7)))
+    tokens = load_user_tokens()
+    for zalo_id in list(tokens.keys()):
+        logged_in, events = get_user_month_events(zalo_id)
+        if not logged_in:
+            continue
+        first_run = zalo_id not in known_calendar_events
+        if first_run:
+            known_calendar_events[zalo_id] = {ev.get("id") for ev in events if ev.get("id")}
+        else:
+            seen = known_calendar_events[zalo_id]
+            new_events = [ev for ev in events if ev.get("id") and ev.get("id") not in seen]
+            for ev in new_events:
+                seen.add(ev["id"])
+                msg = "🆕 BẠN VỪA THÊM LỊCH MỚI:\n" + format_month_events_zalo([ev]).replace("📅 LỊCH SỰ KIỆN TRONG THÁNG:\n", "")
+                send_zalo_api("sendMessage", {"chat_id": zalo_id, "text": msg})
+
+        # Nhắc tự động trước 1 - 2 tiếng
+        for ev in events:
+            ev_id = ev.get("id")
+            start_str = ev.get("start", {}).get("dateTime")
+            if not ev_id or not start_str or ev_id in reminded_calendar_events:
+                continue
+            try:
+                ev_dt = datetime.datetime.fromisoformat(start_str)
+                diff_sec = (ev_dt - now_vn).total_seconds()
+                if 1800 <= diff_sec <= 7200:  # Trước 30 phút đến 2 tiếng
+                    reminded_calendar_events.add(ev_id)
+                    msg = "⏰ NHẮC LỊCH SẮP DIỄN RA (TRƯỚC 1-2 TIẾNG):\n" + format_month_events_zalo([ev]).replace("📅 LỊCH SỰ KIỆN TRONG THÁNG:\n", "")
+                    send_zalo_api("sendMessage", {"chat_id": zalo_id, "text": msg})
+                    if ADMIN_TG_ID:
+                        send_telegram_message(ADMIN_TG_ID, msg, parse_mode="HTML")
+            except Exception:
+                pass
+
+
 def job_calendar_reminder():
     """Nhắc lịch tự động lúc 08:00 sáng cho các sự kiện diễn ra vào ngày mai (trước 1 ngày)."""
     import datetime
@@ -963,6 +1006,7 @@ if __name__ == "__main__":
     scheduler.add_job(func=job_dual_weather, trigger="cron", minute=0)
     scheduler.add_job(func=job_dual_news, trigger="cron", minute="*/30")
     scheduler.add_job(func=job_calendar_reminder, trigger="cron", hour=8, minute=0)
+    scheduler.add_job(func=job_oauth_calendar_watcher, trigger="cron", minute="*/5")
     scheduler.start()
     logger.info("Đã bật lịch tự động 2 kênh: Thời tiết (1h/lần) & Tin tức (30p/lần).")
 
