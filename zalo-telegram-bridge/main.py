@@ -382,7 +382,7 @@ def zalo_webhook():
                 "• /thoitiet : Thời tiết hiện tại\n"
                 "• /thoitiethientai : Thời tiết & cảnh báo\n"
                 "• /tintuc : 5 tin tức mới nhất kèm ảnh\n"
-                "• /tinhcn sdcu;sdm;sncu;snm;sk : Tính nhanh điện nước\n"
+                "• /tinhcn : Tính nhanh điện nước (gõ /tinhcn để xem hướng dẫn)\n"
                 "• /shopee : Kho mã giảm giá Shopee hôm nay\n"
                 "• /websitecn : Mở giao diện Web thời tiết & tin tức"
             )
@@ -416,7 +416,16 @@ def zalo_webhook():
             arg = msg_text[len("/tinhcn"):].strip()
             parts = [p.strip() for p in arg.split(";") if p.strip()]
             if len(parts) < 4:
-                auto_reply = "⚠️ Cú pháp: /tinhcn sdcu;sdm;sncu;snm;sk\nVí dụ: /tinhcn 1200;1300;40;45;100000"
+                auto_reply = (
+                    "⚠️ Cú pháp: /tinhcn <số1>;<số2>;<số3>;<số4>;<số5>\n"
+                    "Thứ tự 5 số cần nhập:\n"
+                    "1️⃣ Số điện cũ\n"
+                    "2️⃣ Số điện mới\n"
+                    "3️⃣ Số nước cũ\n"
+                    "4️⃣ Số nước mới\n"
+                    "5️⃣ Phí khác / dịch vụ (nếu có, không có thì bỏ qua)\n\n"
+                    "📌 Ví dụ: /tinhcn 1200;1300;40;45;100000"
+                )
             else:
                 try:
                     sdcu, sdm, sncu, snm = int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3])
