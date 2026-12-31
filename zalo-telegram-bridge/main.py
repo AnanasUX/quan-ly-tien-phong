@@ -413,7 +413,7 @@ def send_zalo_news_cards(chat_id: str) -> dict:
     return last_res
 
 
-AUTO_DELETE_SECONDS = int(os.environ.get("AUTO_DELETE_SECONDS", "30"))
+AUTO_DELETE_SECONDS = int(os.environ.get("AUTO_DELETE_SECONDS", "60"))
 
 
 def schedule_delete_zalo_message(chat_id: str, message_id: str, delay: int = AUTO_DELETE_SECONDS) -> None:
@@ -580,6 +580,13 @@ def zalo_webhook():
                     ADMIN_TG_ID,
                     f"⚠️ <b>Lỗi gửi trả lời sang Zalo:</b>\n<code>{json.dumps(z_res, ensure_ascii=False)}</code>"
                 )
+            elif z_cmd not in ("/thoitiet", "/thoitiethientai", "/tintuc"):
+                # Tự động xóa cả tin nhắn người dùng và tin nhắn phản hồi của bot sau AUTO_DELETE_SECONDS
+                if zalo_msg_id:
+                    schedule_delete_zalo_message(sender_id, zalo_msg_id)
+                bot_msg_id = z_res.get("result", {}).get("message_id") or z_res.get("message_id")
+                if bot_msg_id:
+                    schedule_delete_zalo_message(sender_id, str(bot_msg_id))
 
     if ADMIN_TG_ID and msg_text:
         forward_text = (
