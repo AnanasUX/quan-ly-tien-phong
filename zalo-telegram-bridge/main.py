@@ -269,9 +269,42 @@ def health():
     return jsonify({"status": "ok", "service": "zalo-telegram-bridge"})
 
 
+def get_quick_weather_text() -> str:
+    try:
+        om = requests.get(
+            "https://api.open-meteo.com/v1/forecast?latitude=21.0285&longitude=105.8542"
+            "&current=temperature_2m,relative_humidity_2m,apparent_temperature,wind_speed_10m&timezone=auto",
+            timeout=8
+        ).json()
+        cur = om.get("current", {})
+        return (
+            f"🌤 THỜI TIẾT HÀ NỘI HIỆN TẠI\n"
+            f"• Nhiệt độ: {cur.get('temperature_2m', '--')}°C (Cảm nhận: {cur.get('apparent_temperature', '--')}°C)\n"
+            f"• Độ ẩm: {cur.get('relative_humidity_2m', '--')}%\n"
+            f"• Gió: {cur.get('wind_speed_10m', '--')} km/h"
+        )
+    except Exception as e:
+        return f"⚠️ Không lấy được thời tiết lúc này: {e}"
+
+
+def get_quick_news_text() -> str:
+    try:
+        import xml.etree.ElementTree as ET
+        res = requests.get("https://vnexpress.net/rss/tin-moi-nhat.rss", timeout=8)
+        root = ET.fromstring(res.content)
+        lines = ["📰 5 TIN TỨC MỚI NHẤT:"]
+        for i, item in enumerate(root.findall(".//item")[:5], 1):
+            title = (item.findtext("title") or "").strip()
+            link = (item.findtext("link") or "").strip()
+            lines.append(f"{i}. {title}\n🔗 {link}")
+        return "\n\n".join(lines)
+    except Exception as e:
+        return f"⚠️ Không lấy được tin tức lúc này: {e}"
+
+
 @app.route("/zalo-webhook", methods=["POST"])
 def zalo_webhook():
-    """Nhận tin nhắn từ Zalo Bot và forward về Telegram Admin."""
+    """Nhận tin nhắn từ Zalo Bot, tự động trả lời lệnh trên Zalo và forward về Telegram Admin."""
     data = request.get_json(silent=True) or {}
     logger.info(f"Nhận Zalo Webhook: {data}")
 
@@ -288,7 +321,26 @@ def zalo_webhook():
         or data.get("sender", {}).get("name")
         or "Khách Zalo"
     )
-    msg_text = data.get("message", {}).get("text") or data.get("text") or ""
+    msg_text = (data.get("message", {}).get("text") or data.get("text") or "").strip()
+
+    # Tự động trả lời các lệnh phổ biến ngay trên Zalo
+    if sender_id != "Unknown" and msg_text.startswith("/"):
+        z_cmd = msg_text.split()[0].lower()
+        auto_reply = None
+        if z_cmd == "/start":
+            auto_reply = (
+                "🤖 Xin chào! Tôi là Bot Hỗ Trợ Anx.\n"
+                "Các lệnh hỗ trợ:\n"
+                "• /thoitiet : Xem thời tiết hiện tại\n"
+                "• /tintuc : Xem 5 tin tức mới nhất"
+            )
+        elif z_cmd == "/thoitiet":
+            auto_reply = get_quick_weather_text()
+        elif z_cmd == "/tintuc":
+            auto_reply = get_quick_news_text()
+
+        if auto_reply:
+            send_zalo_api("sendMessage", {"chat_id": sender_id, "text": auto_reply})
 
     if ADMIN_TG_ID and msg_text:
         forward_text = (
