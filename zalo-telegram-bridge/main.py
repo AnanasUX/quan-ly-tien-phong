@@ -141,19 +141,45 @@ def get_telegram_file_url(file_id: str) -> str:
 # =====================================================================
 # 4. XỬ LÝ LỆNH TELEGRAM -> ZALO
 # =====================================================================
-def ask_gemini_ai(user_text: str) -> str:
+chat_histories = {}
+
+
+def get_live_gold_context() -> str:
+    try:
+        res = requests.get("https://anx.io.vn/data/gold.json", timeout=5)
+        if res.status_code == 200:
+            items = res.json().get("data", [])
+            if items:
+                lines = [f"- {i.get('productTypeName')}: Mua {i.get('priceIn'):,}đ / Bán {i.get('priceOut'):,}đ (VNĐ/chỉ)" for i in items]
+                return "Dữ liệu giá vàng cập nhật mới nhất:\n" + "\n".join(lines)
+    except Exception:
+        pass
+    return ""
+
+
+def ask_gemini_ai(user_text: str, user_id: str = "default") -> str:
+    history = chat_histories.get(user_id, [])[-6:]
+    extra_ctx = ""
+    lower_txt = user_text.lower()
+    if any(k in lower_txt for k in ("vàng", "sjc", "phú quý", "nhẫn tròn", "giá vàng")):
+        extra_ctx = "\n" + get_live_gold_context()
+
+    system_instruction = (
+        "Bạn là trợ lý AI Anx thông minh. Quy tắc bắt buộc:\n"
+        "1. Trả lời THẲNG VÀO TRỌNG TÂM bằng tiếng Việt, ngắn gọn, tự nhiên.\n"
+        "2. KHÔNG hỏi vặn lại người dùng nếu có thể trả lời trực tiếp.\n"
+        "3. KHÔNG dùng ký tự markdown ** hoặc # vì Zalo không hiển thị được."
+        f"{extra_ctx}"
+    )
+
+    reply_text = ""
     # 1. Thử quay vòng các model Google Gemini
     if GEMINI_API_KEY and not GEMINI_API_KEY.startswith("sk-"):
-        payload = {
-            "contents": [{
-                "parts": [{
-                    "text": (
-                        "Bạn là trợ lý AI Anx thân thiện, trả lời ngắn gọn, rõ ràng bằng tiếng Việt.\n"
-                        f"Câu hỏi của người dùng: {user_text}"
-                    )
-                }]
-            }]
-        }
+        prompt_text = system_instruction + "\n\n"
+        for h in history:
+            prompt_text += f"{'Người dùng' if h['role'] == 'user' else 'Trợ lý'}: {h['content']}\n"
+        prompt_text += f"Người dùng: {user_text}\nTrợ lý:"
+        payload = {"contents": [{"parts": [{"text": prompt_text}]}]}
         for model in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
             try:
@@ -162,44 +188,49 @@ def ask_gemini_ai(user_text: str) -> str:
                     data = resp.json()
                     text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
                     if text:
-                        return text
+                        reply_text = text
+                        break
                 logger.warning(f"Gemini {model} trả về {resp.status_code}: {resp.text[:150]}")
             except Exception as e:
                 logger.warning(f"Lỗi gọi Gemini {model}: {e}")
 
     # 2. Quay vòng sang Codex / OpenAI-compatible API nếu Gemini không phản hồi
-    sk_key = OPENAI_API_KEY or (GEMINI_API_KEY if GEMINI_API_KEY.startswith("sk-") else "")
-    if sk_key:
-        try:
-            resp = request_with_retry(
-                "POST",
-                f"{OPENAI_BASE_URL}/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {sk_key}",
-                    "Content-Type": "application/json",
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
-                },
-                json={
-                    "model": OPENAI_MODEL,
-                    "messages": [
-                        {"role": "system", "content": "Bạn là trợ lý AI Anx thân thiện, trả lời ngắn gọn, rõ ràng bằng tiếng Việt."},
-                        {"role": "user", "content": user_text}
-                    ]
-                },
-                timeout=20
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                text = data["choices"][0]["message"]["content"].strip()
-                if text:
-                    return text
-            logger.warning(f"OpenAI/Codex trả về {resp.status_code}: {resp.text[:150]}")
-            if ADMIN_TG_ID:
-                send_telegram_message(ADMIN_TG_ID, f"⚠️ Codex AI lỗi HTTP {resp.status_code}: <code>{resp.text[:120]}</code>")
-        except Exception as e:
-            logger.error(f"Lỗi gọi OpenAI/Codex AI: {e}")
-            if ADMIN_TG_ID:
-                send_telegram_message(ADMIN_TG_ID, f"⚠️ Lỗi kết nối Codex AI: <code>{str(e)[:120]}</code>")
+    if not reply_text:
+        sk_key = OPENAI_API_KEY or (GEMINI_API_KEY if GEMINI_API_KEY.startswith("sk-") else "")
+        if sk_key:
+            messages = [{"role": "system", "content": system_instruction}] + history + [{"role": "user", "content": user_text}]
+            try:
+                resp = request_with_retry(
+                    "POST",
+                    f"{OPENAI_BASE_URL}/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {sk_key}",
+                        "Content-Type": "application/json",
+                        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+                    },
+                    json={"model": OPENAI_MODEL, "messages": messages},
+                    timeout=20
+                )
+                if resp.status_code == 200:
+                    data = resp.json()
+                    text = data["choices"][0]["message"]["content"].strip()
+                    if text:
+                        reply_text = text
+                else:
+                    logger.warning(f"OpenAI/Codex trả về {resp.status_code}: {resp.text[:150]}")
+                    if ADMIN_TG_ID:
+                        send_telegram_message(ADMIN_TG_ID, f"⚠️ Codex AI lỗi HTTP {resp.status_code}: <code>{resp.text[:120]}</code>")
+            except Exception as e:
+                logger.error(f"Lỗi gọi OpenAI/Codex AI: {e}")
+                if ADMIN_TG_ID:
+                    send_telegram_message(ADMIN_TG_ID, f"⚠️ Lỗi kết nối Codex AI: <code>{str(e)[:120]}</code>")
+
+    if reply_text:
+        reply_text = reply_text.replace("**", "")
+        history.append({"role": "user", "content": user_text})
+        history.append({"role": "assistant", "content": reply_text})
+        chat_histories[user_id] = history[-6:]
+        return reply_text
 
     # 3. Fallback lịch sự nếu cả 2 API AI đều lỗi, không bao giờ im lặng
     return "Tôi đã nhận được tin nhắn của bạn! Hiện kết nối AI đang tạm bận, bạn có thể gõ /thoitiet, /tintuc hoặc /start để sử dụng ngay nhé."
@@ -212,7 +243,7 @@ def handle_telegram_message(msg: dict) -> None:
 
     if not text.startswith("/"):
         if text and (GEMINI_API_KEY or OPENAI_API_KEY) and (not ADMIN_TG_ID or from_id == ADMIN_TG_ID):
-            ai_reply = ask_gemini_ai(text)
+            ai_reply = ask_gemini_ai(text, chat_id)
             if ai_reply:
                 send_telegram_message(chat_id, f"🤖 {ai_reply}", parse_mode="HTML")
         return
@@ -488,7 +519,7 @@ def zalo_webhook():
     # Nếu tin nhắn không bắt đầu bằng '/': ưu tiên trả lời bằng AI nếu đã cấu hình GEMINI_API_KEY hoặc OPENAI_API_KEY
     if sender_id != "Unknown" and msg_text and not msg_text.startswith("/"):
         if GEMINI_API_KEY or OPENAI_API_KEY:
-            ai_reply = ask_gemini_ai(msg_text)
+            ai_reply = ask_gemini_ai(msg_text, sender_id)
             if ai_reply:
                 send_zalo_api("sendMessage", {"chat_id": sender_id, "text": f"🤖 {ai_reply}"})
                 if ADMIN_TG_ID:
