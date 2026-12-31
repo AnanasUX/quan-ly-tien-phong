@@ -158,6 +158,11 @@ def get_live_gold_context() -> str:
 
 
 def ask_gemini_ai(user_text: str, user_id: str = "default") -> str:
+    import datetime
+    now_vn = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7)))
+    thu_vn = ["Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật"][now_vn.weekday()]
+    time_ctx = f"Thời gian thực tế hiện tại (Việt Nam GMT+7): {thu_vn}, ngày {now_vn.strftime('%d/%m/%Y')}, lúc {now_vn.strftime('%H:%M')}."
+
     history = chat_histories.get(user_id, [])[-6:]
     extra_ctx = ""
     lower_txt = user_text.lower()
@@ -165,6 +170,7 @@ def ask_gemini_ai(user_text: str, user_id: str = "default") -> str:
         extra_ctx = "\n" + get_live_gold_context()
 
     system_instruction = (
+        f"{time_ctx}\n"
         "Bạn là trợ lý AI Anx thông minh. Quy tắc bắt buộc:\n"
         "1. Trả lời THẲNG VÀO TRỌNG TÂM bằng tiếng Việt, ngắn gọn, tự nhiên.\n"
         "2. KHÔNG hỏi vặn lại người dùng nếu có thể trả lời trực tiếp.\n"
