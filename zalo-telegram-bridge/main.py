@@ -1006,7 +1006,7 @@ if __name__ == "__main__":
     scheduler.add_job(func=job_dual_weather, trigger="cron", minute=0)
     scheduler.add_job(func=job_dual_news, trigger="cron", minute="*/30")
     scheduler.add_job(func=job_calendar_reminder, trigger="cron", hour=8, minute=0)
-    scheduler.add_job(func=job_oauth_calendar_watcher, trigger="cron", minute="*/5")
+    scheduler.add_job(func=job_oauth_calendar_watcher, trigger="interval", seconds=30)
     scheduler.start()
     logger.info("Đã bật lịch tự động 2 kênh: Thời tiết (1h/lần) & Tin tức (30p/lần).")
 
