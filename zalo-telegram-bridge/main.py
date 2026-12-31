@@ -543,25 +543,32 @@ def zalo_webhook():
                     "2️⃣ Số điện mới\n"
                     "3️⃣ Số nước cũ\n"
                     "4️⃣ Số nước mới\n"
-                    "5️⃣ Phí khác / dịch vụ (nếu có, không có thì bỏ qua)\n\n"
-                    "📌 Ví dụ: /tinhcn 1200;1300;40;45;100000"
+                    "5️⃣ Số khóa cài đặt (nếu có, không có thì bỏ qua)\n\n"
+                    "📌 Ví dụ: /tinhcn 13308;13461;832;840;8"
                 )
             else:
                 try:
+                    import datetime
                     sdcu, sdm, sncu, snm = int(parts[0]), int(parts[1]), int(parts[2]), int(parts[3])
                     sk = int(parts[4]) if len(parts) > 4 else 0
                     so_dien = max(0, sdm - sdcu)
                     so_nuoc = max(0, snm - sncu)
-                    tien_dien = so_dien * 3800
-                    tien_nuoc = so_nuoc * 25000
-                    tong = tien_dien + tien_nuoc + sk
+                    tien_nha = 3500000
+                    phi_dich_vu = 300000
+                    tien_dien = so_dien * 3500
+                    tien_nuoc = so_nuoc * 35000
+                    tong = tien_nha + tien_dien + tien_nuoc + phi_dich_vu
+                    ngay = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=7))).strftime('%d/%m/%Y')
                     auto_reply = (
-                        f"⚡ KẾT QUẢ TÍNH NHANH ĐIỆN NƯỚC\n"
-                        f"━━━━━━━━━━━━━━━━━━━━━━━\n"
-                        f"• Điện: {sdcu} → {sdm} ({so_dien} số) = {tien_dien:,}đ\n"
-                        f"• Nước: {sncu} → {snm} ({so_nuoc} khối) = {tien_nuoc:,}đ\n"
-                        f"• Phí khác: {sk:,}đ\n"
-                        f"💰 TỔNG CỘNG: {tong:,}đ"
+                        f"🏠 HÓA ĐƠN TIỀN NHÀ ({ngay})\n"
+                        f"━━━━━━━━━━━━━━━━━━━━━\n"
+                        f"• Tiền nhà cố định (AN): {tien_nha:,} VNĐ\n"
+                        f"• Số điện: {sdcu} ➔ {sdm} ({so_dien} kWh × 3,500đ) = {tien_dien:,} VNĐ\n"
+                        f"• Số nước: {sncu} ➔ {snm} ({so_nuoc} m³ × 35,000đ) = {tien_nuoc:,} VNĐ\n"
+                        f"• Phí tiện ích & dịch vụ: {phi_dich_vu:,} VNĐ\n"
+                        f"• Số khóa cài đặt: {sk}\n"
+                        f"━━━━━━━━━━━━━━━━━━━━━\n"
+                        f"👉 TỔNG CỘNG: {tong:,} VNĐ"
                     )
                 except ValueError:
                     auto_reply = "⚠️ Vui lòng nhập các số nguyên hợp lệ cách nhau bằng dấu chấm phẩy (;)."
