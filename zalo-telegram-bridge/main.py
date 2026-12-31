@@ -17,6 +17,7 @@ TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 ZALO_BOT_TOKEN = os.environ.get("ZALO_BOT_TOKEN", "").strip()
 ADMIN_TG_ID = str(os.environ.get("ADMIN_TG_ID", "")).strip()
 DEFAULT_ZALO_CHAT_ID = os.environ.get("DEFAULT_ZALO_CHAT_ID", "").strip()
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
 PORT = int(os.environ.get("PORT", "5050"))
 
 CONTACTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "contacts.json")
@@ -137,12 +138,39 @@ def get_telegram_file_url(file_id: str) -> str:
 # =====================================================================
 # 4. XỬ LÝ LỆNH TELEGRAM -> ZALO
 # =====================================================================
+def ask_gemini_ai(user_text: str) -> str:
+    if not GEMINI_API_KEY:
+        return ""
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
+    payload = {
+        "contents": [{
+            "parts": [{
+                "text": (
+                    "Bạn là trợ lý AI Anx thân thiện, trả lời ngắn gọn, rõ ràng bằng tiếng Việt.\n"
+                    f"Câu hỏi của người dùng: {user_text}"
+                )
+            }]
+        }]
+    }
+    try:
+        resp = request_with_retry("POST", url, json=payload, timeout=15)
+        data = resp.json()
+        return data["candidates"][0]["content"]["parts"][0]["text"].strip()
+    except Exception as e:
+        logger.error(f"Lỗi gọi Gemini AI: {e}")
+        return ""
+
+
 def handle_telegram_message(msg: dict) -> None:
     chat_id = str(msg.get("chat", {}).get("id", ""))
     from_id = str(msg.get("from", {}).get("id", ""))
     text = (msg.get("text") or msg.get("caption") or "").strip()
 
     if not text.startswith("/"):
+        if text and GEMINI_API_KEY and (not ADMIN_TG_ID or from_id == ADMIN_TG_ID):
+            ai_reply = ask_gemini_ai(text)
+            if ai_reply:
+                send_telegram_message(chat_id, f"🤖 {ai_reply}", parse_mode="HTML")
         return
 
     # Kiểm tra quyền Admin
@@ -400,8 +428,19 @@ def zalo_webhook():
     msg_text = (data.get("message", {}).get("text") or data.get("text") or "").strip()
     zalo_msg_id = data.get("message", {}).get("message_id") or data.get("message_id") or ""
 
-    # Nếu tin nhắn nằm ngoài phạm vi lệnh (không bắt đầu bằng '/'): lên lịch tự động xóa sau AUTO_DELETE_SECONDS
+    # Nếu tin nhắn không bắt đầu bằng '/': ưu tiên trả lời bằng Gemini AI nếu đã cấu hình GEMINI_API_KEY
     if sender_id != "Unknown" and msg_text and not msg_text.startswith("/"):
+        if GEMINI_API_KEY:
+            ai_reply = ask_gemini_ai(msg_text)
+            if ai_reply:
+                send_zalo_api("sendMessage", {"chat_id": sender_id, "text": f"🤖 {ai_reply}"})
+                if ADMIN_TG_ID:
+                    send_telegram_message(
+                        ADMIN_TG_ID,
+                        f"💬 <b>ZALO AI CHAT</b>\n👤 <b>{sender_name}</b> (<code>{sender_id}</code>): {msg_text}\n🤖 <i>{ai_reply}</i>"
+                    )
+                return jsonify({"ok": True})
+
         if zalo_msg_id:
             schedule_delete_zalo_message(sender_id, zalo_msg_id)
         if ADMIN_TG_ID:
