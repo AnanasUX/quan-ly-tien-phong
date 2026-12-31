@@ -291,8 +291,9 @@ def get_quick_weather_text() -> str:
         return f"⚠️ Không lấy được thời tiết lúc này: {e}"
 
 
-def get_quick_news_text() -> str:
+def get_quick_news_items() -> list:
     import xml.etree.ElementTree as ET
+    import re as _re
     rss_urls = [
         "https://vnexpress.net/rss/tin-moi-nhat.rss",
         "https://tuoitre.vn/rss/tin-moi-nhat.rss"
@@ -303,16 +304,49 @@ def get_quick_news_text() -> str:
             res = requests.get(url, headers=headers, timeout=8)
             if res.status_code == 200 and b"<rss" in res.content[:500].lower():
                 root = ET.fromstring(res.content)
-                lines = ["📰 5 TIN TỨC MỚI NHẤT:"]
-                for i, item in enumerate(root.findall(".//item")[:5], 1):
+                articles = []
+                for item in root.findall(".//item")[:5]:
                     title = (item.findtext("title") or "").strip()
                     link = (item.findtext("link") or "").strip()
-                    lines.append(f"{i}. {title}\n🔗 {link}")
-                if len(lines) > 1:
-                    return "\n\n".join(lines)
+                    raw_desc = (item.findtext("description") or "").strip()
+                    img_match = _re.search(r'<img[^>]+src=["\']([^"\']+)["\']', raw_desc)
+                    img_url = img_match.group(1) if img_match else ""
+                    clean_desc = _re.sub(r'<[^>]+>', '', raw_desc).strip()
+                    articles.append({
+                        "title": title,
+                        "link": link,
+                        "desc": clean_desc[:180] + ("..." if len(clean_desc) > 180 else ""),
+                        "image": img_url
+                    })
+                if articles:
+                    return articles
         except Exception:
             continue
-    return "⚠️ Tạm thời không lấy được tin tức RSS lúc này."
+    return []
+
+
+def get_quick_news_text() -> str:
+    articles = get_quick_news_items()
+    if not articles:
+        return "⚠️ Tạm thời không lấy được tin tức RSS lúc này."
+    lines = ["📰 5 TIN TỨC MỚI NHẤT:"]
+    for i, a in enumerate(articles, 1):
+        lines.append(f"{i}. {a['title']}\n🔗 {a['link']}")
+    return "\n\n".join(lines)
+
+
+def send_zalo_news_cards(chat_id: str) -> dict:
+    articles = get_quick_news_items()
+    if not articles:
+        return send_zalo_api("sendMessage", {"chat_id": chat_id, "text": "⚠️ Tạm thời không lấy được tin tức RSS lúc này."})
+    last_res = {"ok": True}
+    for a in articles:
+        caption = f"📌 {a['title']}\n\n📝 {a['desc']}\n\n🔗 {a['link']}"
+        if a["image"]:
+            last_res = send_zalo_api("sendPhoto", {"chat_id": chat_id, "photo": a["image"], "caption": caption})
+        else:
+            last_res = send_zalo_api("sendMessage", {"chat_id": chat_id, "text": caption})
+    return last_res
 
 
 @app.route("/zalo-webhook", methods=["POST"])
@@ -350,7 +384,13 @@ def zalo_webhook():
         elif z_cmd == "/thoitiet":
             auto_reply = get_quick_weather_text()
         elif z_cmd == "/tintuc":
-            auto_reply = get_quick_news_text()
+            z_res = send_zalo_news_cards(sender_id)
+            if not (z_res.get("ok") or z_res.get("error") == 0) and ADMIN_TG_ID:
+                send_telegram_message(
+                    ADMIN_TG_ID,
+                    f"⚠️ <b>Lỗi gửi tin tức sang Zalo:</b>\n<code>{json.dumps(z_res, ensure_ascii=False)}</code>"
+                )
+            auto_reply = None
 
         if auto_reply:
             z_res = send_zalo_api("sendMessage", {"chat_id": sender_id, "text": auto_reply})
@@ -415,7 +455,7 @@ def job_dual_news():
     if ADMIN_TG_ID:
         send_telegram_message(ADMIN_TG_ID, msg, parse_mode="HTML")
     if DEFAULT_ZALO_CHAT_ID:
-        send_zalo_api("sendMessage", {"chat_id": DEFAULT_ZALO_CHAT_ID, "text": msg})
+        send_zalo_news_cards(DEFAULT_ZALO_CHAT_ID)
 
 
 if __name__ == "__main__":
