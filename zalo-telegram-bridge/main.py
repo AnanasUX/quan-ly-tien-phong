@@ -350,7 +350,12 @@ def zalo_webhook():
             auto_reply = get_quick_news_text()
 
         if auto_reply:
-            send_zalo_api("sendMessage", {"chat_id": sender_id, "text": auto_reply})
+            z_res = send_zalo_api("sendMessage", {"chat_id": sender_id, "text": auto_reply})
+            if not (z_res.get("ok") or z_res.get("error") == 0) and ADMIN_TG_ID:
+                send_telegram_message(
+                    ADMIN_TG_ID,
+                    f"⚠️ <b>Lỗi gửi trả lời sang Zalo:</b>\n<code>{json.dumps(z_res, ensure_ascii=False)}</code>"
+                )
 
     if ADMIN_TG_ID and msg_text:
         forward_text = (
