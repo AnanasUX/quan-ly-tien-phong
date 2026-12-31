@@ -1,0 +1,325 @@
+import os
+import json
+import time
+import logging
+import threading
+import requests
+from flask import Flask, request, jsonify
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# =====================================================================
+# 1. CẤU HÌNH & LOGGING
+# =====================================================================
+TELEGRAM_BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+ZALO_BOT_TOKEN = os.environ.get("ZALO_BOT_TOKEN", "").strip()
+ADMIN_TG_ID = str(os.environ.get("ADMIN_TG_ID", "")).strip()
+DEFAULT_ZALO_CHAT_ID = os.environ.get("DEFAULT_ZALO_CHAT_ID", "").strip()
+PORT = int(os.environ.get("PORT", "5050"))
+
+CONTACTS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "contacts.json")
+contacts_lock = threading.Lock()
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s [%(levelname)s] %(message)s",
+    handlers=[
+        logging.FileHandler("bridge.log", encoding="utf-8"),
+        logging.StreamHandler()
+    ]
+)
+logger = logging.getLogger("ZaloTelegramBridge")
+
+app = Flask(__name__)
+
+
+# =====================================================================
+# 2. QUẢN LÝ DANH BẠ ZALO (contacts.json)
+# =====================================================================
+def load_contacts() -> dict:
+    with contacts_lock:
+        if os.path.exists(CONTACTS_FILE):
+            try:
+                with open(CONTACTS_FILE, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception as e:
+                logger.error(f"Lỗi đọc contacts.json: {e}")
+        return {}
+
+
+def save_contacts(contacts: dict) -> None:
+    with contacts_lock:
+        with open(CONTACTS_FILE, "w", encoding="utf-8") as f:
+            json.dump(contacts, f, ensure_ascii=False, indent=2)
+
+
+def resolve_zalo_target(target_or_name: str) -> str:
+    target = (target_or_name or "").strip()
+    if not target:
+        return DEFAULT_ZALO_CHAT_ID
+    contacts = load_contacts()
+    # Tìm theo tên gợi nhớ (không phân biệt hoa thường)
+    for k, v in contacts.items():
+        if k.lower() == target.lower():
+            return str(v)
+    return target
+
+
+# =====================================================================
+# 3. HÀM GỌI API CÓ TỰ ĐỘNG RETRY KHI MẤT MẠNG
+# =====================================================================
+def request_with_retry(method: str, url: str, retries: int = 3, **kwargs) -> requests.Response:
+    last_err = None
+    for attempt in range(1, retries + 1):
+        try:
+            resp = requests.request(method, url, timeout=kwargs.pop("timeout", 15), **kwargs)
+            return resp
+        except requests.RequestException as e:
+            last_err = e
+            logger.warning(f"Lỗi mạng (lần {attempt}/{retries}) khi gọi {url}: {e}")
+            if attempt < retries:
+                time.sleep(1.5 * attempt)
+    raise RuntimeError(f"Không thể kết nối sau {retries} lần thử: {last_err}")
+
+
+def send_telegram_message(chat_id: str, text: str, parse_mode: str = "HTML") -> dict:
+    if not TELEGRAM_BOT_TOKEN:
+        return {"ok": False, "error": "Thiếu TELEGRAM_BOT_TOKEN"}
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    try:
+        resp = request_with_retry("POST", url, json={
+            "chat_id": chat_id,
+            "text": text,
+            "parse_mode": parse_mode
+        })
+        return resp.json()
+    except Exception as e:
+        logger.error(f"Lỗi gửi Telegram: {e}")
+        return {"ok": False, "error": str(e)}
+
+
+def send_zalo_api(endpoint: str, payload: dict) -> dict:
+    """
+    Gọi Zalo Bot HTTP API:
+    - sendMessage: {"chat_id": ..., "text": ...}
+    - sendPhoto:   {"chat_id": ..., "photo": ..., "caption": ...}
+    - sendFile:    {"chat_id": ..., "file": ..., "caption": ...}
+    """
+    if not ZALO_BOT_TOKEN:
+        return {"ok": False, "error": "Thiếu ZALO_BOT_TOKEN trong .env"}
+    url = f"https://bot-api.zaloplatforms.com/bot{ZALO_BOT_TOKEN}/{endpoint}"
+    try:
+        resp = request_with_retry("POST", url, json=payload)
+        data = resp.json()
+        if resp.status_code >= 400 or (isinstance(data, dict) and data.get("ok") is False):
+            logger.error(f"Zalo API lỗi ({endpoint}): {resp.status_code} - {data}")
+        return data
+    except Exception as e:
+        logger.error(f"Lỗi gọi Zalo API ({endpoint}): {e}")
+        return {"ok": False, "error": str(e)}
+
+
+def get_telegram_file_url(file_id: str) -> str:
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getFile"
+    resp = request_with_retry("GET", url, params={"file_id": file_id})
+    data = resp.json()
+    if data.get("ok"):
+        file_path = data["result"]["file_path"]
+        return f"https://api.telegram.org/file/bot{TELEGRAM_BOT_TOKEN}/{file_path}"
+    raise RuntimeError(f"Không lấy được file Telegram: {data}")
+
+
+# =====================================================================
+# 4. XỬ LÝ LỆNH TELEGRAM -> ZALO
+# =====================================================================
+def handle_telegram_message(msg: dict) -> None:
+    chat_id = str(msg.get("chat", {}).get("id", ""))
+    from_id = str(msg.get("from", {}).get("id", ""))
+    text = (msg.get("text") or msg.get("caption") or "").strip()
+
+    if not text.startswith("/"):
+        return
+
+    # Kiểm tra quyền Admin
+    if ADMIN_TG_ID and from_id != ADMIN_TG_ID:
+        send_telegram_message(chat_id, "⛔ Bạn không có quyền sử dụng cầu nối Zalo này.")
+        return
+
+    cmd = text.split()[0].split("@")[0].lower()
+
+    if cmd == "/start":
+        send_telegram_message(
+            chat_id,
+            "🌉 <b>ZALO <-> TELEGRAM BRIDGE SẴN SÀNG</b>\n\n"
+            "• <code>/zalo &lt;nội dung&gt;</code> : Gửi tới Zalo mặc định\n"
+            "• <code>/zalo &lt;tên_hoặc_id&gt; | &lt;nội dung&gt;</code> : Gửi tới người/nhóm chỉ định\n"
+            "• <code>/add_zalo &lt;tên&gt; &lt;chat_id&gt;</code> : Lưu danh bạ Zalo\n"
+            "• <code>/list_zalo</code> : Xem danh bạ đã lưu\n"
+            "• Gửi kèm <b>Ảnh/File</b> với chú thích <code>/zalo ...</code> để chuyển tiếp sang Zalo."
+        )
+        return
+
+    if cmd == "/add_zalo":
+        parts = text.split(maxsplit=2)
+        if len(parts) < 3:
+            send_telegram_message(chat_id, "⚠️ Cú pháp: <code>/add_zalo &lt;tên&gt; &lt;zalo_chat_id&gt;</code>")
+            return
+        name, zalo_id = parts[1].strip(), parts[2].strip()
+        contacts = load_contacts()
+        contacts[name] = zalo_id
+        save_contacts(contacts)
+        send_telegram_message(chat_id, f"✅ Đã lưu danh bạ Zalo: <b>{name}</b> → <code>{zalo_id}</code>")
+        return
+
+    if cmd == "/list_zalo":
+        contacts = load_contacts()
+        if not contacts:
+            send_telegram_message(chat_id, "📭 Danh bạ Zalo đang trống.")
+            return
+        lines = [f"• <b>{k}</b>: <code>{v}</code>" for k, v in contacts.items()]
+        send_telegram_message(chat_id, "📒 <b>DANH BẠ ZALO:</b>\n" + "\n".join(lines))
+        return
+
+    if cmd == "/zalo":
+        raw_arg = text[len(text.split()[0]):].strip()
+        if "|" in raw_arg:
+            target_part, content = raw_arg.split("|", 1)
+            zalo_chat_id = resolve_zalo_target(target_part)
+            content = content.strip()
+        else:
+            zalo_chat_id = DEFAULT_ZALO_CHAT_ID
+            content = raw_arg
+
+        if not zalo_chat_id:
+            send_telegram_message(chat_id, "⚠️ Chưa có <code>DEFAULT_ZALO_CHAT_ID</code> và bạn chưa chỉ định người nhận.")
+            return
+
+        # Kiểm tra xem có ảnh hoặc file đính kèm không
+        photos = msg.get("photo")
+        document = msg.get("document")
+
+        if photos:
+            file_id = photos[-1]["file_id"]
+            try:
+                file_url = get_telegram_file_url(file_id)
+                res = send_zalo_api("sendPhoto", {
+                    "chat_id": zalo_chat_id,
+                    "photo": file_url,
+                    "caption": content
+                })
+            except Exception as e:
+                res = {"ok": False, "error": str(e)}
+        elif document:
+            file_id = document["file_id"]
+            try:
+                file_url = get_telegram_file_url(file_id)
+                res = send_zalo_api("sendFile", {
+                    "chat_id": zalo_chat_id,
+                    "file": file_url,
+                    "caption": content
+                })
+            except Exception as e:
+                res = {"ok": False, "error": str(e)}
+        else:
+            if not content:
+                send_telegram_message(chat_id, "⚠️ Vui lòng nhập nội dung cần gửi.")
+                return
+            res = send_zalo_api("sendMessage", {
+                "chat_id": zalo_chat_id,
+                "text": content
+            })
+
+        if res.get("ok") or res.get("error") == 0:
+            send_telegram_message(chat_id, f"✅ Đã gửi sang Zalo (<code>{zalo_chat_id}</code>) thành công!")
+        else:
+            send_telegram_message(chat_id, f"❌ Gửi Zalo thất bại:\n<code>{json.dumps(res, ensure_ascii=False)}</code>")
+
+
+def telegram_polling_loop() -> None:
+    if not TELEGRAM_BOT_TOKEN:
+        logger.warning("Chưa cấu hình TELEGRAM_BOT_TOKEN — tạm dừng Telegram Polling.")
+        return
+    logger.info("Bắt đầu Telegram Long Polling...")
+    offset = 0
+    while True:
+        try:
+            url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/getUpdates"
+            resp = requests.get(url, params={"offset": offset, "timeout": 30}, timeout=35)
+            data = resp.json()
+            if data.get("ok"):
+                for upd in data.get("result", []):
+                    offset = upd["update_id"] + 1
+                    if "message" in upd:
+                        threading.Thread(
+                            target=handle_telegram_message,
+                            args=(upd["message"],),
+                            daemon=True
+                        ).start()
+        except Exception as e:
+            logger.error(f"Lỗi Telegram Polling: {e}")
+            time.sleep(3)
+
+
+# =====================================================================
+# 5. FLASK WEBHOOK (ZALO -> TELEGRAM) & API PHÁT 2 ĐƯỜNG SONG SONG
+# =====================================================================
+@app.route("/health", methods=["GET"])
+def health():
+    return jsonify({"status": "ok", "service": "zalo-telegram-bridge"})
+
+
+@app.route("/zalo-webhook", methods=["POST"])
+def zalo_webhook():
+    """Nhận tin nhắn từ Zalo Bot và forward về Telegram Admin."""
+    data = request.get_json(silent=True) or {}
+    logger.info(f"Nhận Zalo Webhook: {data}")
+
+    sender_id = data.get("sender", {}).get("id") or data.get("user_id") or "Unknown"
+    sender_name = data.get("sender", {}).get("name") or "Khách Zalo"
+    msg_text = data.get("message", {}).get("text") or data.get("text") or ""
+
+    if ADMIN_TG_ID and msg_text:
+        forward_text = (
+            f"💬 <b>TIN NHẮN MỚI TỪ ZALO</b>\n"
+            f"👤 Người gửi: <b>{sender_name}</b> (<code>{sender_id}</code>)\n"
+            f"📝 Nội dung: {msg_text}\n\n"
+            f"<i>Trả lời nhanh bằng:</i> <code>/zalo {sender_id} | nội dung</code>"
+        )
+        send_telegram_message(ADMIN_TG_ID, forward_text)
+
+    return jsonify({"ok": True})
+
+
+@app.route("/api/broadcast", methods=["POST"])
+def broadcast_dual():
+    """
+    API trả về 2 đường song song (1 đường về Telegram, 1 đường về Zalo) giống hệt nhau.
+    Body JSON: {"message": "...", "photo_url": "...", "tg_chat_id": "...", "zalo_chat_id": "..."}
+    """
+    body = request.get_json(silent=True) or {}
+    message = (body.get("message") or "").strip()
+    photo_url = (body.get("photo_url") or "").strip()
+    tg_chat_id = str(body.get("tg_chat_id") or ADMIN_TG_ID).strip()
+    zalo_chat_id = resolve_zalo_target(body.get("zalo_chat_id") or DEFAULT_ZALO_CHAT_ID)
+
+    if not message and not photo_url:
+        return jsonify({"ok": False, "error": "Thiếu message hoặc photo_url"}), 400
+
+    tg_res = send_telegram_message(tg_chat_id, message) if tg_chat_id else {"ok": False, "error": "No tg_chat_id"}
+    if photo_url:
+        zalo_res = send_zalo_api("sendPhoto", {"chat_id": zalo_chat_id, "photo": photo_url, "caption": message})
+    else:
+        zalo_res = send_zalo_api("sendMessage", {"chat_id": zalo_chat_id, "text": message})
+
+    return jsonify({
+        "ok": True,
+        "telegram": tg_res,
+        "zalo": zalo_res
+    })
+
+
+if __name__ == "__main__":
+    threading.Thread(target=telegram_polling_loop, daemon=True).start()
+    logger.info(f"Khởi chạy Zalo-Telegram Bridge trên cổng {PORT}...")
+    app.run(host="0.0.0.0", port=PORT, debug=False)

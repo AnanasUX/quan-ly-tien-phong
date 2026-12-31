@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: zalo-telegram-bridge
+    env: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python main.py
+    envVars:
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: ZALO_BOT_TOKEN
+        sync: false
+      - key: ADMIN_TG_ID
+        sync: false
+      - key: DEFAULT_ZALO_CHAT_ID
+        sync: false
