@@ -142,9 +142,8 @@ def get_telegram_file_url(file_id: str) -> str:
 # 4. XỬ LÝ LỆNH TELEGRAM -> ZALO
 # =====================================================================
 def ask_gemini_ai(user_text: str) -> str:
-    # 1. Nếu có GEMINI_API_KEY chuẩn (không phải sk-)
+    # 1. Thử quay vòng các model Google Gemini
     if GEMINI_API_KEY and not GEMINI_API_KEY.startswith("sk-"):
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
         payload = {
             "contents": [{
                 "parts": [{
@@ -155,14 +154,20 @@ def ask_gemini_ai(user_text: str) -> str:
                 }]
             }]
         }
-        try:
-            resp = request_with_retry("POST", url, json=payload, timeout=15)
-            data = resp.json()
-            return data["candidates"][0]["content"]["parts"][0]["text"].strip()
-        except Exception as e:
-            logger.error(f"Lỗi gọi Gemini AI: {e}")
+        for model in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
+            try:
+                resp = request_with_retry("POST", url, json=payload, timeout=12)
+                if resp.status_code == 200:
+                    data = resp.json()
+                    text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+                    if text:
+                        return text
+                logger.warning(f"Gemini {model} trả về {resp.status_code}: {resp.text[:150]}")
+            except Exception as e:
+                logger.warning(f"Lỗi gọi Gemini {model}: {e}")
 
-    # 2. Hỗ trợ OPENAI_API_KEY (hoặc key dạng sk-...)
+    # 2. Quay vòng sang Codex / OpenAI-compatible API nếu Gemini không phản hồi
     sk_key = OPENAI_API_KEY or (GEMINI_API_KEY if GEMINI_API_KEY.startswith("sk-") else "")
     if sk_key:
         try:
@@ -179,12 +184,17 @@ def ask_gemini_ai(user_text: str) -> str:
                 },
                 timeout=15
             )
-            data = resp.json()
-            return data["choices"][0]["message"]["content"].strip()
+            if resp.status_code == 200:
+                data = resp.json()
+                text = data["choices"][0]["message"]["content"].strip()
+                if text:
+                    return text
+            logger.warning(f"OpenAI/Codex trả về {resp.status_code}: {resp.text[:150]}")
         except Exception as e:
-            logger.error(f"Lỗi gọi OpenAI-compatible AI: {e}")
+            logger.error(f"Lỗi gọi OpenAI/Codex AI: {e}")
 
-    return ""
+    # 3. Fallback lịch sự nếu cả 2 API AI đều lỗi, không bao giờ im lặng
+    return "Tôi đã nhận được tin nhắn của bạn! Hiện kết nối AI đang tạm bận, bạn có thể gõ /thoitiet, /tintuc hoặc /start để sử dụng ngay nhé."
 
 
 def handle_telegram_message(msg: dict) -> None:
