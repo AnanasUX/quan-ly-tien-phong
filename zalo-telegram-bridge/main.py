@@ -180,7 +180,7 @@ def ask_gemini_ai(user_text: str, user_id: str = "default") -> str:
             prompt_text += f"{'Người dùng' if h['role'] == 'user' else 'Trợ lý'}: {h['content']}\n"
         prompt_text += f"Người dùng: {user_text}\nTrợ lý:"
         payload = {"contents": [{"parts": [{"text": prompt_text}]}]}
-        for model in ("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"):
+        for model in ("gemini-2.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash"):
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={GEMINI_API_KEY}"
             try:
                 resp = request_with_retry("POST", url, json=payload, timeout=12)
