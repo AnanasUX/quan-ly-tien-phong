@@ -355,7 +355,10 @@ def get_quick_weather_text() -> str:
         return f"⚠️ Không lấy được thời tiết lúc này: {e}"
 
 
-def get_quick_news_items() -> list:
+sent_news_links = set()
+
+
+def get_quick_news_items(exclude_sent: bool = True) -> list:
     import xml.etree.ElementTree as ET
     import re as _re
     rss_urls = [
@@ -363,30 +366,40 @@ def get_quick_news_items() -> list:
         "https://tuoitre.vn/rss/tin-moi-nhat.rss"
     ]
     headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
+    all_articles = []
     for url in rss_urls:
         try:
             res = requests.get(url, headers=headers, timeout=8)
             if res.status_code == 200 and b"<rss" in res.content[:500].lower():
                 root = ET.fromstring(res.content)
-                articles = []
-                for item in root.findall(".//item")[:5]:
+                for item in root.findall(".//item")[:20]:
                     title = (item.findtext("title") or "").strip()
                     link = (item.findtext("link") or "").strip()
                     raw_desc = (item.findtext("description") or "").strip()
                     img_match = _re.search(r'<img[^>]+src=["\']([^"\']+)["\']', raw_desc)
                     img_url = img_match.group(1) if img_match else ""
                     clean_desc = _re.sub(r'<[^>]+>', '', raw_desc).strip()
-                    articles.append({
-                        "title": title,
-                        "link": link,
-                        "desc": clean_desc[:180] + ("..." if len(clean_desc) > 180 else ""),
-                        "image": img_url
-                    })
-                if articles:
-                    return articles
+                    if link:
+                        all_articles.append({
+                            "title": title,
+                            "link": link,
+                            "desc": clean_desc[:180] + ("..." if len(clean_desc) > 180 else ""),
+                            "image": img_url
+                        })
         except Exception:
             continue
-    return []
+    if not all_articles:
+        return []
+    if exclude_sent:
+        fresh = [a for a in all_articles if a["link"] not in sent_news_links]
+        if len(fresh) < 5:
+            sent_news_links.clear()
+            fresh = all_articles
+        chosen = fresh[:5]
+        for a in chosen:
+            sent_news_links.add(a["link"])
+        return chosen
+    return all_articles[:5]
 
 
 def get_quick_news_text() -> str:

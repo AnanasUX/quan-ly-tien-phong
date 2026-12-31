@@ -1,0 +1,13 @@
+name: Keep Render Bridge Alive
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Render Bridge Health
+        run: curl -fsS https://quan-ly-tien-phong-1.onrender.com/health || true
