@@ -349,6 +349,35 @@ def send_zalo_news_cards(chat_id: str) -> dict:
     return last_res
 
 
+AUTO_DELETE_SECONDS = int(os.environ.get("AUTO_DELETE_SECONDS", "30"))
+
+
+def schedule_delete_zalo_message(chat_id: str, message_id: str, delay: int = AUTO_DELETE_SECONDS) -> None:
+    if not chat_id or not message_id or not ZALO_BOT_TOKEN:
+        return
+    def _del():
+        try:
+            send_zalo_api("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
+        except Exception:
+            pass
+    threading.Timer(delay, _del).start()
+
+
+def schedule_delete_tg_message(chat_id: str, message_id: int, delay: int = AUTO_DELETE_SECONDS) -> None:
+    if not chat_id or not message_id or not TELEGRAM_BOT_TOKEN:
+        return
+    def _del():
+        try:
+            requests.post(
+                f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/deleteMessage",
+                json={"chat_id": chat_id, "message_id": message_id},
+                timeout=5
+            )
+        except Exception:
+            pass
+    threading.Timer(delay, _del).start()
+
+
 @app.route("/zalo-webhook", methods=["POST"])
 def zalo_webhook():
     """Nhận tin nhắn từ Zalo Bot, tự động trả lời lệnh trên Zalo và forward về Telegram Admin."""
@@ -369,6 +398,22 @@ def zalo_webhook():
         or "Khách Zalo"
     )
     msg_text = (data.get("message", {}).get("text") or data.get("text") or "").strip()
+    zalo_msg_id = data.get("message", {}).get("message_id") or data.get("message_id") or ""
+
+    # Nếu tin nhắn nằm ngoài phạm vi lệnh (không bắt đầu bằng '/'): lên lịch tự động xóa sau AUTO_DELETE_SECONDS
+    if sender_id != "Unknown" and msg_text and not msg_text.startswith("/"):
+        if zalo_msg_id:
+            schedule_delete_zalo_message(sender_id, zalo_msg_id)
+        if ADMIN_TG_ID:
+            tg_res = send_telegram_message(
+                ADMIN_TG_ID,
+                f"💬 <b>TIN NHẮN NGOÀI LỆNH TỪ ZALO</b> (tự xóa sau {AUTO_DELETE_SECONDS}s)\n"
+                f"👤 Người gửi: <b>{sender_name}</b> (<code>{sender_id}</code>)\n"
+                f"📝 Nội dung: {msg_text}"
+            )
+            if tg_res.get("ok") and tg_res.get("result", {}).get("message_id"):
+                schedule_delete_tg_message(ADMIN_TG_ID, tg_res["result"]["message_id"])
+        return jsonify({"ok": True})
 
     # Tự động trả lời các lệnh phổ biến ngay trên Zalo
     if sender_id != "Unknown" and msg_text.startswith("/"):
